@@ -719,18 +719,25 @@ GESTAO_HTML = """
 <section data-page="0"><h2>Informações do projeto</h2><div class="fields"><label>Nome do projeto<input id="projeto" placeholder="Ex.: Chaveiro personalizado" maxlength="150"></label><label>Cliente<input id="cliente" placeholder="Nome do cliente" maxlength="150"></label><label class="wide">Descrição<textarea id="descricao" rows="4" maxlength="1000" placeholder="Detalhes do produto"></textarea></label></div></section>
 {% for grupo,titulo,campos in grupos %}<section data-page="{{grupo}}" hidden><h2>{{titulo}}</h2><div class="fields">{% for id,nome,valor,passo in campos %}<label>{{nome}}<input id="{{id}}" type="number" min="{{1 if id in ['qtd','vida_util'] else 0}}" step="{{passo}}" value="{{valor}}" required></label>{% endfor %}</div></section>{% endfor %}
 <div class="actions"><button class="secondary" type="button" id="back">Anterior</button><button type="button" id="next">Continuar</button></div></form><p class="muted">Simulação local. Projetos e estoque ainda não são salvos.</p></section>
-<section class="panel summary" aria-live="polite"><h2>Resumo do cálculo</h2><div class="price">Preço sugerido por peça<strong id="preco">—</strong></div><div id="resultado"></div><div id="erro" class="error"></div></section></div>
+<section class="panel summary"><h2>Preço de venda</h2><div class="price">Preço final por peça<strong id="preco">—</strong></div><label>Modo de cálculo<select id="modo" style="width:100%;padding:10px;margin:8px 0"><option value="margem">Margem desejada (%)</option><option value="markup">Markup sobre custo de produção (%)</option><option value="manual">Meu preço de venda (R$)</option></select></label><label id="rotulo_ajuste">Margem desejada (%)<input id="ajuste" type="number" min="0" step="0.01" value="20"></label><label>Desconto por peça<input id="desconto" type="number" min="0" step="0.01" value="0"></label><select id="tipo_desconto" style="width:100%;padding:10px;margin:8px 0"><option value="pct">Porcentagem (%)</option><option value="rs">Reais (R$)</option></select><div id="resultado" aria-live="polite"></div><div id="erro" class="error"></div><h2 style="margin-top:20px">Composição do custo por peça</h2><div id="barra_custo" style="display:flex;height:9px;border-radius:6px;overflow:hidden"></div><div id="composicao"></div></section></div>
 <script>
-const form=document.getElementById('calc'),out=document.getElementById('resultado'),err=document.getElementById('erro'),price=document.getElementById('preco');
-const n=id=>document.getElementById(id).valueAsNumber,brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let step=0;
+const form=document.getElementById('calc'),out=document.getElementById('resultado'),err=document.getElementById('erro'),price=document.getElementById('preco'),modo=document.getElementById('modo'),ajuste=document.getElementById('ajuste'),desconto=document.getElementById('desconto'),tipo=document.getElementById('tipo_desconto'),comp=document.getElementById('composicao'),barra=document.getElementById('barra_custo');
+const n=id=>document.getElementById(id).valueAsNumber,brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'}),pct=v=>v.toLocaleString('pt-BR',{maximumFractionDigits:2})+'%';let step=0;
 function show(s){step=Math.max(0,Math.min(4,s));document.querySelectorAll('[data-page]').forEach(el=>el.hidden=Number(el.dataset.page)!==step);document.querySelectorAll('[data-step]').forEach(el=>el.classList.toggle('active',Number(el.dataset.step)===step));document.getElementById('back').disabled=step===0;document.getElementById('next').textContent=step===4?'Revisar cálculo':'Continuar'}
 document.querySelectorAll('[data-step]').forEach(el=>el.addEventListener('click',()=>show(Number(el.dataset.step))));document.getElementById('back').onclick=()=>show(step-1);document.getElementById('next').onclick=()=>{if(step<4)show(step+1);else calculate()};
-function calculate(){out.textContent='';err.textContent='';price.textContent='—';const inputs=[...form.querySelectorAll('input[type=number]')];if(inputs.some(el=>!el.validity.valid||!Number.isFinite(el.valueAsNumber))){err.textContent='Preencha todos os valores numéricos corretamente.';return}
-const q=n('qtd'),h=n('horas')+n('minutos')/60,material=(n('gramas')+n('purga'))/1000*n('kg'),energia=h*n('watts')/1000*n('kwh'),maquina=h*n('valor_maquina')/n('vida_util'),mao=n('trabalho')*n('valorhora'),custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100),taxa=n('taxa')/100,margem=n('margem')/100;
-if(taxa+margem>=1||q<1||!Number.isInteger(q)){err.textContent='Quantidade inválida ou taxas e margem somam 100% ou mais.';return}
-const p=Math.ceil((custo/q+n('fixa'))/(1-taxa-margem)*100)/100,lucro=p*q*(1-taxa)-custo-q*n('fixa');if(![p,custo,lucro].every(Number.isFinite)){err.textContent='Valores inválidos.';return}price.textContent=brl(p);
-for(const [label,val] of [['Filamento',material],['Energia',energia],['Depreciação por hora',n('valor_maquina')/n('vida_util')],['Desgaste da máquina no lote',maquina],['Mão de obra',mao],['Custo do lote',custo],['Custo por peça',custo/q],['Venda do lote',p*q],['Lucro do lote',lucro]]){const row=document.createElement('p'),a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=brl(val);row.append(a,b);out.append(row)}}
-form.addEventListener('input',calculate);form.addEventListener('submit',e=>{e.preventDefault();calculate()});show(0);calculate();
+
+const escolhas={margem:20,markup:60,manual:0};let anterior='margem';
+modo.onchange=()=>{escolhas[anterior]=ajuste.value;anterior=modo.value;ajuste.value=escolhas[anterior];document.getElementById('rotulo_ajuste').firstChild.textContent=modo.options[modo.selectedIndex].text;calculate()};
+function row(el,label,value){const p=document.createElement('p'),a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=value;p.append(a,b);el.append(p)}
+function calculate(){out.textContent='';err.textContent='';price.textContent='—';comp.textContent='';barra.textContent='';const inputs=[...form.querySelectorAll('input[type=number]'),ajuste,desconto];if(inputs.some(el=>!el.validity.valid||!Number.isFinite(el.valueAsNumber))){err.textContent='Preencha os valores numéricos corretamente.';return}
+const q=n('qtd'),h=n('horas')+n('minutos')/60,material=(n('gramas')+n('purga'))/1000*n('kg'),energia=h*n('watts')/1000*n('kwh'),maquina=h*n('valor_maquina')/n('vida_util'),mao=n('trabalho')*n('valorhora'),extras=n('extras')+q*n('embalagem'),base=material+energia+maquina+mao+extras,risco=base*n('risco')/100,custo=base+risco,taxa=n('taxa')/100,fixa=n('fixa'),v=ajuste.valueAsNumber;
+if(q<1||!Number.isInteger(q)||taxa>=1||(modo.value==='margem'&&taxa+v/100>=1)){err.textContent='Quantidade inválida ou taxas e margem incompatíveis.';return}
+let bruto=modo.value==='manual'?v:modo.value==='markup'?(custo/q*(1+v/100)+fixa)/(1-taxa):(custo/q+fixa)/(1-taxa-v/100);
+bruto=Math.ceil((bruto-1e-10)*100)/100;const d=desconto.valueAsNumber;const p=Math.round((tipo.value==='pct'?bruto*(1-d/100):bruto-d)*100)/100;if(p<0||!Number.isFinite(p)){err.textContent='Desconto maior que o preço ou valor inválido.';return}
+const tarifas=p*taxa+fixa,total=custo/q+tarifas,lucro=p-total;
+price.textContent=brl(p);row(out,'Custo total por peça',brl(total));row(out,'Lucro por peça',brl(lucro));row(out,'Margem real',p>0?pct(lucro/p*100):'—');row(out,'Markup real sobre produção',custo>0?pct(lucro/(custo/q)*100):'—');row(out,'Venda do lote',brl(p*q));row(out,'Lucro do lote',brl(lucro*q));row(out,'Retorno da máquina (estimativa)',lucro>0&&n('valor_maquina')>0?Math.ceil(n('valor_maquina')/lucro)+' peças':'—');if(lucro<0)err.textContent='Atenção: preço abaixo do custo total.';
+for(const [label,val,color] of [['Filamento',material/q,'#0ea5e9'],['Energia',energia/q,'#eab308'],['Depreciação',maquina/q,'#8b5cf6'],['Mão de obra',mao/q,'#64748b'],['Extras e embalagem',extras/q,'#f97316'],['Reserva para perdas',risco/q,'#14b8a6'],['Taxas e impostos',tarifas,'#ef4444']]){row(comp,label+(total>0?' ('+pct(val/total*100)+')':''),brl(val));if(total>0&&val>0){const seg=document.createElement('span');seg.style.flex=String(val);seg.style.background=color;barra.append(seg)}}}
+form.addEventListener('input',calculate);form.addEventListener('submit',e=>{e.preventDefault();calculate()});[ajuste,desconto,tipo].forEach(el=>el.addEventListener('input',calculate));show(0);calculate();
 </script>{% endif %}</div></main></body></html>
 """
 
@@ -765,8 +772,7 @@ def calculadora_gestao():
             ("risco","Reserva para perdas (%)",0,0.01)]),
         (4,"Taxas e margem",[
             ("taxa","Taxas e impostos sobre a venda (%)",0,0.01),
-            ("fixa","Taxa fixa por peça (R$)",0,0.01),
-            ("margem","Margem de lucro sobre a venda (%)",20,0.01)])
+            ("fixa","Taxa fixa por peça (R$)",0,0.01)])
     ])
 
 if __name__ == "__main__":
