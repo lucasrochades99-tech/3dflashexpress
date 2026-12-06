@@ -178,9 +178,8 @@ def inicio():
     {% block conteudo %}
     <h2>Bem-vindo ao Connect</h2>
     <p>Plataforma de plaquinhas inteligentes.</p>
-    <p><a href="/cliente">Gerenciar minha plaquinha</a></p>
-    <p><a href="/gestao">Gestão de impressão 3D</a></p>
-    <a href="/admin">Painel administrativo</a>
+    <p>Entre na área do cliente para ativar e gerenciar suas plaquinhas.</p>
+    <p><a href="/cliente" style="display:inline-block;background:#0284c7;color:white;padding:14px 22px;border-radius:8px;font-weight:bold;text-decoration:none">Acessar área do cliente</a></p>
     {% endblock %}
     """)
 
@@ -198,6 +197,7 @@ def painel():
     {% extends "base" %}
     {% block conteudo %}
     <h2>Painel administrativo</h2>
+    <p><a href="/gestao">Acessar gestão de impressão 3D</a></p>
     <p>Total de plaquinhas: {{ placas|length }}</p>
 
     <form method="post" action="/gerar">
