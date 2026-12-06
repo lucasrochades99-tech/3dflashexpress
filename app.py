@@ -9,6 +9,7 @@ import re
 import hmac
 import psycopg
 import qrcode
+from werkzeug.security import generate_password_hash, check_password_hash
 
 from urllib.parse import urlsplit, parse_qs
 from flask import (
@@ -34,6 +35,14 @@ def banco():
             link TEXT
         )
     """)
+    if conn.execute("SELECT count(*) FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='placas' AND column_name IN ('email','senha_cliente','versao_cliente')").fetchone()[0] != 3 or conn.execute("SELECT to_regclass('limite_cliente')").fetchone()[0] is None:
+        conn.execute("SELECT pg_advisory_xact_lock(384716)")
+        conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS email TEXT")
+        conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS senha_cliente TEXT")
+        conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS versao_cliente TEXT")
+        conn.execute("""CREATE TABLE IF NOT EXISTS limite_cliente (
+            codigo TEXT PRIMARY KEY, inicio TIMESTAMPTZ NOT NULL, tentativas INTEGER NOT NULL
+        )""")
     return conn
 
 def hash_codigo(valor):
@@ -158,6 +167,7 @@ def inicio():
     {% block conteudo %}
     <h2>Bem-vindo ao Connect</h2>
     <p>Plataforma de plaquinhas inteligentes.</p>
+    <p><a href="/cliente">Gerenciar minha plaquinha</a></p>
     <a href="/admin">Painel administrativo</a>
     {% endblock %}
     """)
@@ -261,9 +271,10 @@ def resetar_placa(codigo):
                 abort(400)
             novo_codigo = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
             conn.execute(
-                "UPDATE placas SET empresa=NULL, link=NULL, ativacao=%s WHERE codigo=%s",
+                "UPDATE placas SET empresa=NULL, link=NULL, email=NULL, senha_cliente=NULL, versao_cliente=NULL, ativacao=%s WHERE codigo=%s",
                 (hash_codigo(novo_codigo), codigo)
             )
+            conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
             if conn.execute("SELECT to_regclass('limite_ativacao')").fetchone()[0] is not None:
                 conn.execute("DELETE FROM limite_ativacao WHERE codigo=%s", (codigo,))
     return render_template_string("""
@@ -421,11 +432,17 @@ def plaquinha(codigo):
             elif not link_valido(link):
                 erro = "Informe um link oficial de avaliação do Google."
 
+            elif not email_valido(request.form.get("email", "").strip()):
+                erro = "Informe um e-mail válido."
+
+            elif not senha_valida(request.form.get("senha", "")):
+                erro = "A senha deve ter entre 10 e 128 caracteres."
+
             else:
                 resultado = conn.execute(
-                    """UPDATE placas SET empresa=%s, link=%s
-                    WHERE codigo=%s AND link IS NULL AND ativacao=%s""",
-                    (empresa, link, codigo, placa[0])
+                    """UPDATE placas SET empresa=%s, link=%s, email=%s, senha_cliente=%s, versao_cliente=%s
+                    WHERE codigo=%s AND link IS NULL AND ativacao=%s AND senha_cliente IS NULL""",
+                    (empresa, link, request.form["email"].strip(), generate_password_hash(request.form["senha"]), secrets.token_hex(24), codigo, placa[0])
                 )
                 if resultado.rowcount == 1:
                     return redirect(link, code=302)
@@ -446,10 +463,184 @@ def plaquinha(codigo):
     <input name="ativacao" placeholder="Código de ativação" required>
     <input name="link" type="url"
            placeholder="Link de avaliação do Google" required>
+    <input name="email" type="email" maxlength="254" placeholder="Seu e-mail" required>
+    <input name="senha" type="password" minlength="10" maxlength="128" autocomplete="new-password" placeholder="Crie uma senha (mínimo 10 caracteres)" required>
     <button>Ativar minha plaquinha</button>
+    <p><a href="/cliente">Gerenciar minha plaquinha</a></p>
     </form>
     {% endblock %}
     """, erro=erro, token=csrf())
+
+def email_valido(email):
+    return len(email) <= 254 and bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email))
+
+def senha_valida(senha):
+    return 10 <= len(senha) <= 128
+
+def limitar_cliente(conn, codigo):
+    return conn.execute("""
+        INSERT INTO limite_cliente (codigo, inicio, tentativas)
+        VALUES (%s, now(), 1)
+        ON CONFLICT (codigo) DO UPDATE SET
+            tentativas=CASE WHEN limite_cliente.inicio <= now()-interval '15 minutes'
+                THEN 1 ELSE limite_cliente.tentativas+1 END,
+            inicio=CASE WHEN limite_cliente.inicio <= now()-interval '15 minutes'
+                THEN now() ELSE limite_cliente.inicio END
+        WHERE limite_cliente.inicio <= now()-interval '15 minutes'
+            OR limite_cliente.tentativas < 10
+        RETURNING tentativas
+    """, (codigo,)).fetchone() is not None
+
+def abrir_sessao_cliente(codigo, versao):
+    session.clear()
+    session["cliente_codigo"] = codigo
+    session["cliente_versao"] = versao
+
+@app.route("/cliente", methods=["GET", "POST"])
+def cliente():
+    if not app.secret_key:
+        abort(503)
+    erro = ""
+    if request.method == "POST":
+        verificar_csrf()
+        codigo = request.form.get("codigo", "").strip().lower()
+        senha = request.form.get("senha", "")
+        erro = "Identificador ou senha incorretos."
+        if re.fullmatch(r"[0-9a-f]{16}", codigo) and len(senha) <= 128:
+            with banco() as conn:
+                placa = conn.execute("SELECT senha_cliente, versao_cliente FROM placas WHERE codigo=%s AND link IS NOT NULL FOR UPDATE", (codigo,)).fetchone()
+                if placa:
+                    if not limitar_cliente(conn, codigo):
+                        return "Limite de tentativas. Tente novamente em 15 minutos.", 429
+                    if placa[0] and check_password_hash(placa[0], senha):
+                        conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
+                        abrir_sessao_cliente(codigo, placa[1])
+                        return redirect("/cliente/painel", code=303)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Gerenciar minha plaquinha</h2>
+    {% if erro %}<p>{{ erro }}</p>{% endif %}
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <input name="codigo" placeholder="Identificador da plaquinha" maxlength="16" required>
+    <input type="password" name="senha" autocomplete="current-password" maxlength="128" placeholder="Senha" required>
+    <button>Entrar</button>
+    </form>
+    <p>O identificador é o código de 16 caracteres no final do endereço NFC ou QR Code.</p>
+    <p><a href="/cliente/cadastrar">Já ativei minha plaquinha, mas ainda não tenho senha</a></p>
+    <p>Esqueceu a senha? Entre em contato com o administrador.</p>
+    <a href="/">Voltar</a>
+    {% endblock %}
+    """, erro=erro, token=csrf())
+
+@app.route("/cliente/cadastrar", methods=["GET", "POST"])
+def cadastrar_cliente():
+    if not app.secret_key:
+        abort(503)
+    erro = ""
+    if request.method == "POST":
+        verificar_csrf()
+        codigo = request.form.get("codigo", "").strip().lower()
+        ativacao = request.form.get("ativacao", "").strip().upper()
+        email = request.form.get("email", "").strip()
+        senha = request.form.get("senha", "")
+        erro = "Não foi possível cadastrar. Confira os códigos ou procure o administrador."
+        if re.fullmatch(r"[0-9a-f]{16}", codigo) and len(ativacao) == 8 and email_valido(email) and senha_valida(senha):
+            with banco() as conn:
+                placa = conn.execute("SELECT ativacao, senha_cliente FROM placas WHERE codigo=%s AND link IS NOT NULL FOR UPDATE", (codigo,)).fetchone()
+                if placa:
+                    if not limitar_cliente(conn, codigo):
+                        return "Limite de tentativas. Tente novamente em 15 minutos.", 429
+                    if not placa[1] and hmac.compare_digest(hash_codigo(ativacao), placa[0]):
+                        versao = secrets.token_hex(24)
+                        conn.execute("UPDATE placas SET email=%s, senha_cliente=%s, versao_cliente=%s WHERE codigo=%s", (email, generate_password_hash(senha), versao, codigo))
+                        conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
+                        abrir_sessao_cliente(codigo, versao)
+                        return redirect("/cliente/painel", code=303)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Cadastrar acesso de plaquinha já ativada</h2>
+    {% if erro %}<p>{{ erro }}</p>{% endif %}
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <input name="codigo" maxlength="16" placeholder="Identificador da plaquinha" required>
+    <input name="ativacao" maxlength="8" placeholder="Código de ativação original" required>
+    <input type="email" name="email" maxlength="254" placeholder="Seu e-mail" required>
+    <input type="password" name="senha" minlength="10" maxlength="128" autocomplete="new-password" placeholder="Crie uma senha" required>
+    <button>Cadastrar acesso</button>
+    </form>
+    <a href="/cliente">Voltar</a>
+    {% endblock %}
+    """, erro=erro, token=csrf())
+
+@app.route("/cliente/painel", methods=["GET", "POST"])
+def painel_cliente():
+    codigo = session.get("cliente_codigo")
+    versao = session.get("cliente_versao")
+    if not codigo or not versao:
+        return redirect("/cliente")
+    erro = ""
+    with banco() as conn:
+        placa = conn.execute("SELECT empresa, link, email, senha_cliente FROM placas WHERE codigo=%s AND versao_cliente=%s AND link IS NOT NULL FOR UPDATE", (codigo, versao)).fetchone()
+        if not placa or not placa[3]:
+            session.clear()
+            return redirect("/cliente")
+        empresa, link, email, senha_hash = placa
+        if request.method == "POST":
+            verificar_csrf()
+            empresa = request.form.get("empresa", "").strip()
+            link = request.form.get("link", "").strip()
+            nova = request.form.get("nova_senha", "")
+            atual = request.form.get("senha_atual", "")
+            if not empresa or len(empresa)>150 or not link_valido(link):
+                erro = "Confira o nome da empresa e o link oficial de avaliação."
+            elif nova and (not senha_valida(nova) or len(atual)>128):
+                erro = "A nova senha deve ter entre 10 e 128 caracteres."
+            elif nova and not limitar_cliente(conn, codigo):
+                return "Limite de tentativas. Tente novamente em 15 minutos.", 429
+            elif nova and not check_password_hash(senha_hash, atual):
+                erro = "Senha atual incorreta."
+            else:
+                if nova:
+                    versao = secrets.token_hex(24)
+                    conn.execute("UPDATE placas SET empresa=%s, link=%s, senha_cliente=%s, versao_cliente=%s WHERE codigo=%s", (empresa, link, generate_password_hash(nova), versao, codigo))
+                    abrir_sessao_cliente(codigo, versao)
+                    conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
+                else:
+                    conn.execute("UPDATE placas SET empresa=%s, link=%s WHERE codigo=%s", (empresa, link, codigo))
+                return redirect("/cliente/painel?salvo=1", code=303)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Minha plaquinha</h2>
+    <p>Identificador: {{ codigo }}</p>
+    <p>E-mail cadastrado: {{ email }} (ainda não verificado)</p>
+    {% if erro %}<p>{{ erro }}</p>{% elif salvo %}<p>Alterações salvas!</p>{% endif %}
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <label>Nome da empresa</label>
+    <input name="empresa" value="{{ empresa }}" maxlength="150" required>
+    <label>Link de avaliação do Google</label>
+    <input type="url" name="link" value="{{ link }}" required>
+    <h3>Alterar senha (opcional)</h3>
+    <input type="password" name="senha_atual" autocomplete="current-password" maxlength="128" placeholder="Senha atual">
+    <input type="password" name="nova_senha" autocomplete="new-password" minlength="10" maxlength="128" placeholder="Nova senha">
+    <button>Salvar alterações</button>
+    </form>
+    <form action="/cliente/sair" method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <button>Sair</button>
+    </form>
+    {% endblock %}
+    """, codigo=codigo, empresa=empresa, link=link, email=email, erro=erro, salvo=request.args.get("salvo")=="1", token=csrf())
+
+@app.post("/cliente/sair")
+def sair_cliente():
+    verificar_csrf()
+    session.clear()
+    return redirect("/cliente", code=303)
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
