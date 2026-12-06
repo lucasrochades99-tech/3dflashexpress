@@ -212,7 +212,7 @@ def painel():
     <article>
     {{ codigo }} — {{ empresa or "Disponível para ativação" }}
     <br>
-    <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a>
+    <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a> | <a href="/admin/placas/{{ codigo }}/excluir" style="color:#fca5a5">Excluir</a>
     </article>
     {% endfor %}
     {% endblock %}
@@ -311,6 +311,40 @@ def resetar_placa(codigo):
     {% endif %}
     {% endblock %}
     """, codigo=codigo, empresa=placa[0], novo_codigo=novo_codigo, token=csrf())
+
+
+@app.route("/admin/placas/<codigo>/excluir", methods=["GET", "POST"])
+def excluir_placa(codigo):
+    if not administrador():
+        return login()
+    if request.method == "POST":
+        verificar_csrf()
+        if request.form.get("confirmar") != "sim":
+            abort(400)
+    with banco() as conn:
+        placa = conn.execute("SELECT empresa FROM placas WHERE codigo=%s", (codigo,)).fetchone()
+        if not placa:
+            abort(404)
+        if request.method == "POST":
+            conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
+            if conn.execute("SELECT to_regclass('limite_ativacao')").fetchone()[0] is not None:
+                conn.execute("DELETE FROM limite_ativacao WHERE codigo=%s", (codigo,))
+            conn.execute("DELETE FROM placas WHERE codigo=%s", (codigo,))
+            return redirect("/admin", code=303)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Excluir plaquinha definitivamente</h2>
+    <p>Código: {{ codigo }}</p>
+    <p>Empresa: {{ empresa or "Disponível para ativação" }}</p>
+    <p>Esta ação é irreversível. O QR Code e o NFC desta plaquinha deixarão de funcionar. A conta do cliente e as demais plaquinhas serão preservadas.</p>
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <button name="confirmar" value="sim" style="background:#b91c1c">Confirmar exclusão definitiva</button>
+    </form>
+    <a href="/admin">Cancelar / Voltar</a>
+    {% endblock %}
+    """, codigo=codigo, empresa=placa[0], token=csrf())
 
 
 @app.post("/gerar")
