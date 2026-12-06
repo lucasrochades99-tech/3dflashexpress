@@ -191,11 +191,105 @@ def painel():
     <article>
     {{ codigo }} — {{ empresa or "Disponível para ativação" }}
     <br>
-    <a href="/p/{{ codigo }}">Abrir plaquinha</a>
+    <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a>
     </article>
     {% endfor %}
     {% endblock %}
     """, placas=placas, token=csrf())
+
+@app.route("/admin/placas/<codigo>/editar", methods=["GET", "POST"])
+def editar_placa(codigo):
+    if not administrador():
+        return login()
+    erro = ""
+    with banco() as conn:
+        placa = conn.execute(
+            "SELECT empresa, link FROM placas WHERE codigo=%s",
+            (codigo,)
+        ).fetchone()
+        if not placa:
+            abort(404)
+        empresa, link = placa
+        if request.method == "POST":
+            verificar_csrf()
+            empresa = request.form.get("empresa", "").strip()
+            link = request.form.get("link", "").strip()
+            if not empresa or len(empresa) > 150:
+                erro = "Informe o nome da empresa (até 150 caracteres)."
+            elif not link_valido(link):
+                erro = "Informe um link oficial de avaliação do Google."
+            else:
+                conn.execute(
+                    "UPDATE placas SET empresa=%s, link=%s WHERE codigo=%s",
+                    (empresa, link, codigo)
+                )
+                return redirect("/admin", code=303)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Editar plaquinha</h2>
+    <p>{{ codigo }}</p>
+    {% if erro %}<p>{{ erro }}</p>{% endif %}
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <label>Nome da empresa</label>
+    <input name="empresa" value="{{ empresa or '' }}" maxlength="150" required>
+    <label>Link de avaliação do Google</label>
+    <input name="link" type="url" value="{{ link or '' }}" required>
+    <button>Salvar alterações</button>
+    </form>
+    <a href="/admin">Cancelar / Voltar</a>
+    {% endblock %}
+    """, codigo=codigo, empresa=empresa, link=link, erro=erro, token=csrf())
+
+
+@app.route("/admin/placas/<codigo>/resetar", methods=["GET", "POST"])
+def resetar_placa(codigo):
+    if not administrador():
+        return login()
+    novo_codigo = None
+    with banco() as conn:
+        placa = conn.execute(
+            "SELECT empresa FROM placas WHERE codigo=%s",
+            (codigo,)
+        ).fetchone()
+        if not placa:
+            abort(404)
+        if request.method == "POST":
+            verificar_csrf()
+            if request.form.get("confirmar") != "sim":
+                abort(400)
+            novo_codigo = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+            conn.execute(
+                "UPDATE placas SET empresa=NULL, link=NULL, ativacao=%s WHERE codigo=%s",
+                (hash_codigo(novo_codigo), codigo)
+            )
+            if conn.execute("SELECT to_regclass('limite_ativacao')").fetchone()[0] is not None:
+                conn.execute("DELETE FROM limite_ativacao WHERE codigo=%s", (codigo,))
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Resetar plaquinha</h2>
+    <p>{{ codigo }}</p>
+    {% if novo_codigo %}
+    <p>Plaquinha liberada para nova ativação. O QR Code e o NFC permanecem iguais.</p>
+    <p>Novo código de ativação (guarde agora):</p>
+    <input readonly value="{{ novo_codigo }}" onclick="this.select()">
+    <p>O código anterior não funciona mais. Este novo código só é mostrado nesta tela.</p>
+    <a href="/admin">Voltar ao painel</a>
+    {% else %}
+    <p>Empresa atual: {{ empresa or "Disponível para ativação" }}</p>
+    <p>Esta ação apaga os dados da empresa e invalida o código de ativação anterior. O endereço da plaquinha será preservado.</p>
+    <form method="post">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <input type="hidden" name="confirmar" value="sim">
+    <button style="background:#b91c1c">Confirmar reset e gerar novo código</button>
+    </form>
+    <a href="/admin">Cancelar / Voltar</a>
+    {% endif %}
+    {% endblock %}
+    """, codigo=codigo, empresa=placa[0], novo_codigo=novo_codigo, token=csrf())
+
 
 @app.post("/gerar")
 def gerar():
@@ -330,8 +424,8 @@ def plaquinha(codigo):
             else:
                 resultado = conn.execute(
                     """UPDATE placas SET empresa=%s, link=%s
-                    WHERE codigo=%s AND link IS NULL""",
-                    (empresa, link, codigo)
+                    WHERE codigo=%s AND link IS NULL AND ativacao=%s""",
+                    (empresa, link, codigo, placa[0])
                 )
                 if resultado.rowcount == 1:
                     return redirect(link, code=302)
