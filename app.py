@@ -18,7 +18,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from urllib.parse import urlsplit, parse_qs
 from flask import (
     Flask, request, redirect, abort, session,
-    send_file, render_template_string, jsonify
+    send_file, render_template_string, jsonify, flash, get_flashed_messages
 )
 
 app = Flask(__name__)
@@ -650,6 +650,7 @@ def vincular_cliente():
                     elif link_antigo or (empresa and len(empresa)<=150 and link_valido(link)):
                         conn.execute("UPDATE placas SET conta_email=%s, email=%s, empresa=%s, link=%s, senha_cliente=NULL, versao_cliente=NULL WHERE codigo=%s", (conta[0], conta[0], empresa_antiga if link_antigo else empresa, link_antigo or link, codigo))
                         conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", ("vincular:"+conta[0],))
+                        flash(codigo, "placa_vinculada")
                         return redirect("/cliente/painel", code=303)
                     else:
                         erro = "Informe nome da empresa e link oficial de avaliação do Google."
@@ -747,20 +748,28 @@ def painel_cliente():
                 codigo = request.form.get("codigo","")
                 empresa, link = request.form.get("empresa","").strip(), request.form.get("link","").strip()
                 if empresa and len(empresa)<=150 and link_valido(link):
-                    res = conn.execute("UPDATE placas SET empresa=%s, link=%s WHERE codigo=%s AND conta_email=%s AND link IS NOT NULL", (empresa,link,codigo,email))
-                    if res.rowcount==1:
-                        return redirect("/cliente/painel?salvo=1", code=303)
+                    atual = conn.execute("SELECT empresa, link FROM placas WHERE codigo=%s AND conta_email=%s AND link IS NOT NULL FOR UPDATE", (codigo,email)).fetchone()
+                    if atual:
+                        if atual[0] == empresa and atual[1] == link:
+                            flash(codigo, "placa_igual")
+                        else:
+                            conn.execute("UPDATE placas SET empresa=%s, link=%s WHERE codigo=%s AND conta_email=%s AND link IS NOT NULL", (empresa,link,codigo,email))
+                            flash(codigo, "placa_salva")
+                        return redirect("/cliente/painel", code=303)
                 erro = "Não foi possível salvar. Confira os dados."
             else:
                 abort(400)
         placas = conn.execute("SELECT codigo,empresa,link FROM placas WHERE conta_email=%s AND link IS NOT NULL ORDER BY empresa,codigo", (email,)).fetchall()
+    avisos = {codigo: categoria for categoria, codigo in get_flashed_messages(with_categories=True) if categoria in ("placa_vinculada", "placa_igual", "placa_salva")}
     return pagina_cliente("Minhas plaquinhas", """
     <p>{{ email }}</p>
     {% if not verificado %}<p>E-mail ainda não verificado.</p><form method="post"><input type="hidden" name="csrf" value="{{ token }}"><button name="acao" value="verificar">Verificar e-mail</button></form>{% endif %}
     {% if salvo %}<p>Alterações salvas!</p>{% endif %}
     <p><a href="/cliente/vincular">Adicionar nova plaquinha</a></p>
     {% for codigo,empresa,link in placas %}
-    <article><form method="post">
+    <article>
+    <p style="color:#86efac;font-weight:bold" role="status">&#10003; {% if avisos.get(codigo) == "placa_vinculada" %}Plaquinha vinculada com sucesso!{% elif avisos.get(codigo) == "placa_salva" %}Concluído! Plaquinha salva com sucesso!{% elif avisos.get(codigo) == "placa_igual" %}Esta plaquinha já está salva. Nenhuma alteração necessária.{% else %}Plaquinha salva e ativa{% endif %}</p>
+    <form method="post">
     <input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="codigo" value="{{ codigo }}">
     {% if pesquisa_disponivel %}
     <section class="busca-google" style="margin:16px 0">
@@ -822,7 +831,7 @@ def painel_cliente():
       });
     });
     </script>
-    """, erro, email=email, placas=placas, verificado=conta[3], salvo=request.args.get("salvo")=="1", pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
+    """, erro, email=email, placas=placas, avisos=avisos, verificado=conta[3], salvo=request.args.get("salvo")=="1", pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
 
 @app.route("/cliente/esqueci", methods=["GET","POST"])
 def esqueci_cliente():
