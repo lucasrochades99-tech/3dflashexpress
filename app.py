@@ -639,10 +639,12 @@ def painel_cliente():
     <label>Link de avaliação</label><input name="link" type="url" value="{{ link }}" required>
     <button name="acao" value="editar">Salvar plaquinha</button></form></article>
     {% else %}<p>Nenhuma plaquinha vinculada.</p>{% endfor %}
-    <h3>Alterar senha da conta</h3><form method="post"><input type="hidden" name="csrf" value="{{ token }}">
-    <input type="password" name="senha_atual" placeholder="Senha atual" maxlength="128" required>
-    <input type="password" name="nova_senha" placeholder="Nova senha" minlength="10" maxlength="128" required>
-    <button name="acao" value="senha">Alterar senha</button></form>
+    <details{% if erro == "Confira a senha atual e a nova senha." %} open{% endif %} style="margin:20px 0">
+    <summary style="cursor:pointer;font-weight:bold">Alterar senha da conta</summary>
+    <form method="post" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ token }}">
+    <input type="password" name="senha_atual" placeholder="Senha atual" maxlength="128" autocomplete="current-password" required>
+    <input type="password" name="nova_senha" placeholder="Nova senha" minlength="10" maxlength="128" autocomplete="new-password" required>
+    <button name="acao" value="senha">Alterar senha</button></form></details>
     <form method="post" action="/cliente/sair"><input type="hidden" name="csrf" value="{{ token }}"><button>Sair</button></form>
     """, erro, email=email, placas=placas, verificado=conta[3], salvo=request.args.get("salvo")=="1")
 
