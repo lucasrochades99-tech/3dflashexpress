@@ -215,14 +215,14 @@ def gerar():
     base = os.environ["BASE_URL"].rstrip("/")
     pacote = io.BytesIO()
     tabela = io.StringIO()
-    escritor = csv.writer(tabela)
+    escritor = csv.writer(tabela, delimiter=";")
     escritor.writerow(["Plaquinha", "Link NFC", "Codigo de ativacao"])
 
     with banco() as conn:
         with zipfile.ZipFile(pacote, "w") as arquivo:
             for _ in range(quantidade):
                 codigo = secrets.token_hex(8)
-                ativacao = secrets.token_urlsafe(18)
+                ativacao = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
                 link = f"{base}/p/{codigo}"
 
                 conn.execute(
@@ -284,6 +284,34 @@ def plaquinha(codigo):
 
         if request.method == "POST":
             verificar_csrf()
+            if conn.execute("SELECT to_regclass('limite_ativacao')").fetchone()[0] is None:
+                conn.execute("SELECT pg_advisory_xact_lock(384715)")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS limite_ativacao (
+                        codigo TEXT PRIMARY KEY,
+                        inicio TIMESTAMPTZ NOT NULL,
+                        tentativas INTEGER NOT NULL
+                    )
+                """)
+
+            tentativa = conn.execute("""
+                INSERT INTO limite_ativacao (codigo, inicio, tentativas)
+                VALUES (%s, now(), 1)
+                ON CONFLICT (codigo) DO UPDATE SET
+                    tentativas = CASE
+                        WHEN limite_ativacao.inicio <= now() - interval '15 minutes'
+                        THEN 1 ELSE limite_ativacao.tentativas + 1 END,
+                    inicio = CASE
+                        WHEN limite_ativacao.inicio <= now() - interval '15 minutes'
+                        THEN now() ELSE limite_ativacao.inicio END
+                WHERE limite_ativacao.inicio <= now() - interval '15 minutes'
+                    OR limite_ativacao.tentativas < 10
+                RETURNING tentativas
+            """, (codigo,)).fetchone()
+
+            if tentativa is None:
+                return "Limite de tentativas. Tente novamente em 15 minutos.", 429
+
             ativacao = request.form.get("ativacao", "")
             empresa = request.form.get("empresa", "").strip()
             link = request.form.get("link", "").strip()
