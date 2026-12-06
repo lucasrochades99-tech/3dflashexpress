@@ -717,7 +717,7 @@ GESTAO_HTML = """
 {% else %}<h1>Calculadora inteligente</h1><p class="muted">Novo projeto · simulação de um lote</p><div class="layout"><section class="panel"><div class="steps" id="steps">{% for s in ['Projeto','Material','Impressão','Custos','Taxas'] %}<button type="button" data-step="{{loop.index0}}">{{loop.index}}. {{s}}</button>{% endfor %}</div>
 <form id="calc" novalidate>
 <section data-page="0"><h2>Informações do projeto</h2><div class="fields"><label>Nome do projeto<input id="projeto" placeholder="Ex.: Chaveiro personalizado" maxlength="150"></label><label>Cliente<input id="cliente" placeholder="Nome do cliente" maxlength="150"></label><label class="wide">Descrição<textarea id="descricao" rows="4" maxlength="1000" placeholder="Detalhes do produto"></textarea></label></div></section>
-{% for grupo,titulo,campos in grupos %}<section data-page="{{grupo}}" hidden><h2>{{titulo}}</h2><div class="fields">{% for id,nome,valor,passo in campos %}<label>{{nome}}<input id="{{id}}" type="number" min="{{1 if id=='qtd' else 0}}" step="{{passo}}" value="{{valor}}" required></label>{% endfor %}</div></section>{% endfor %}
+{% for grupo,titulo,campos in grupos %}<section data-page="{{grupo}}" hidden><h2>{{titulo}}</h2><div class="fields">{% for id,nome,valor,passo in campos %}<label>{{nome}}<input id="{{id}}" type="number" min="{{1 if id in ['qtd','vida_util'] else 0}}" step="{{passo}}" value="{{valor}}" required></label>{% endfor %}</div></section>{% endfor %}
 <div class="actions"><button class="secondary" type="button" id="back">Anterior</button><button type="button" id="next">Continuar</button></div></form><p class="muted">Simulação local. Projetos e estoque ainda não são salvos.</p></section>
 <section class="panel summary" aria-live="polite"><h2>Resumo do cálculo</h2><div class="price">Preço sugerido por peça<strong id="preco">—</strong></div><div id="resultado"></div><div id="erro" class="error"></div></section></div>
 <script>
@@ -726,10 +726,10 @@ const n=id=>document.getElementById(id).valueAsNumber,brl=v=>v.toLocaleString('p
 function show(s){step=Math.max(0,Math.min(4,s));document.querySelectorAll('[data-page]').forEach(el=>el.hidden=Number(el.dataset.page)!==step);document.querySelectorAll('[data-step]').forEach(el=>el.classList.toggle('active',Number(el.dataset.step)===step));document.getElementById('back').disabled=step===0;document.getElementById('next').textContent=step===4?'Revisar cálculo':'Continuar'}
 document.querySelectorAll('[data-step]').forEach(el=>el.addEventListener('click',()=>show(Number(el.dataset.step))));document.getElementById('back').onclick=()=>show(step-1);document.getElementById('next').onclick=()=>{if(step<4)show(step+1);else calculate()};
 function calculate(){out.textContent='';err.textContent='';price.textContent='—';const inputs=[...form.querySelectorAll('input[type=number]')];if(inputs.some(el=>!el.validity.valid||!Number.isFinite(el.valueAsNumber))){err.textContent='Preencha todos os valores numéricos corretamente.';return}
-const q=n('qtd'),h=n('horas')+n('minutos')/60,material=(n('gramas')+n('purga'))/1000*n('kg'),energia=h*n('watts')/1000*n('kwh'),maquina=h*n('depreciacao'),mao=n('trabalho')*n('valorhora'),custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100),taxa=n('taxa')/100,margem=n('margem')/100;
+const q=n('qtd'),h=n('horas')+n('minutos')/60,material=(n('gramas')+n('purga'))/1000*n('kg'),energia=h*n('watts')/1000*n('kwh'),maquina=h*n('valor_maquina')/n('vida_util'),mao=n('trabalho')*n('valorhora'),custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100),taxa=n('taxa')/100,margem=n('margem')/100;
 if(taxa+margem>=1||q<1||!Number.isInteger(q)){err.textContent='Quantidade inválida ou taxas e margem somam 100% ou mais.';return}
 const p=Math.ceil((custo/q+n('fixa'))/(1-taxa-margem)*100)/100,lucro=p*q*(1-taxa)-custo-q*n('fixa');if(![p,custo,lucro].every(Number.isFinite)){err.textContent='Valores inválidos.';return}price.textContent=brl(p);
-for(const [label,val] of [['Filamento',material],['Energia',energia],['Desgaste da máquina',maquina],['Mão de obra',mao],['Custo do lote',custo],['Custo por peça',custo/q],['Venda do lote',p*q],['Lucro do lote',lucro]]){const row=document.createElement('p'),a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=brl(val);row.append(a,b);out.append(row)}}
+for(const [label,val] of [['Filamento',material],['Energia',energia],['Depreciação por hora',n('valor_maquina')/n('vida_util')],['Desgaste da máquina no lote',maquina],['Mão de obra',mao],['Custo do lote',custo],['Custo por peça',custo/q],['Venda do lote',p*q],['Lucro do lote',lucro]]){const row=document.createElement('p'),a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=brl(val);row.append(a,b);out.append(row)}}
 form.addEventListener('input',calculate);form.addEventListener('submit',e=>{e.preventDefault();calculate()});show(0);calculate();
 </script>{% endif %}</div></main></body></html>
 """
@@ -755,7 +755,8 @@ def calculadora_gestao():
             ("minutos","Minutos adicionais",0,1),
             ("watts","Potência média (W)",0,0.01),
             ("kwh","Energia (R$/kWh)",0,0.01),
-            ("depreciacao","Depreciação da máquina (R$/hora)",0,0.01)]),
+            ("valor_maquina","Valor de aquisição da impressora (R$)",0,0.01),
+            ("vida_util","Vida útil estimada da impressora (horas)",5000,1)]),
         (3,"Custos adicionais",[
             ("trabalho","Horas de trabalho manual no lote",0,0.01),
             ("valorhora","Mão de obra (R$/hora)",0,0.01),
