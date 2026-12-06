@@ -1,7 +1,6 @@
 
 import os
 import io
-import csv
 import secrets
 import hashlib
 import zipfile
@@ -348,6 +347,72 @@ def excluir_placa(codigo):
     """, codigo=codigo, empresa=placa[0], token=csrf())
 
 
+def documento_ativacao(registros, base):
+    from docx import Document
+    from docx.shared import Cm, Pt, RGBColor
+    from docx.enum.text import WD_ALIGN_PARAGRAPH
+    from docx.enum.table import WD_TABLE_ALIGNMENT, WD_CELL_VERTICAL_ALIGNMENT, WD_ROW_HEIGHT_RULE
+    from docx.oxml import OxmlElement
+    from docx.oxml.ns import qn
+
+    doc = Document()
+    sec = doc.sections[0]
+    sec.page_width, sec.page_height = Cm(21), Cm(29.7)
+    sec.top_margin = sec.bottom_margin = Cm(1)
+    sec.left_margin = sec.right_margin = Cm(1)
+    normal = doc.styles["Normal"]
+    normal.font.name = "Arial"
+    normal.font.size = Pt(9)
+    normal.paragraph_format.space_after = Pt(2)
+    normal.paragraph_format.line_spacing = 1
+
+    def linha(cell, texto, tamanho=9, negrito=False, azul=False, primeira=False):
+        p = cell.paragraphs[0] if primeira else cell.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        r = p.add_run(texto)
+        r.font.size = Pt(tamanho)
+        r.bold = negrito
+        if azul:
+            r.font.color.rgb = RGBColor.from_string("0369A1")
+        return p
+
+    for inicio in range(0, len(registros), 8):
+        if inicio:
+            doc.add_page_break()
+        grupo = registros[inicio:inicio+8]
+        tabela = doc.add_table(rows=(len(grupo)+1)//2, cols=2)
+        tabela.alignment = WD_TABLE_ALIGNMENT.CENTER
+        tabela.autofit = False
+        tabela.style = "Table Grid"
+        for coluna in tabela.columns:
+            coluna.width = Cm(9.5)
+        for row in tabela.rows:
+            row.height = Cm(6.35)
+            row.height_rule = WD_ROW_HEIGHT_RULE.AT_LEAST
+            trpr = row._tr.get_or_add_trPr()
+            trpr.append(OxmlElement("w:cantSplit"))
+            for cell in row.cells:
+                cell.width = Cm(9.5)
+                cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
+        for i, (codigo, link, ativacao) in enumerate(grupo):
+            cell = tabela.cell(i//2, i%2)
+            linha(cell, "3D FLASH EXPRESS", 13, True, True, True)
+            linha(cell, "CONNECT | NFC + QR CODE", 8)
+            linha(cell, "ATIVE SUA PLAQUINHA", 10, True)
+            linha(cell, "Código de ativação", 9)
+            linha(cell, ativacao, 20, True, True)
+            linha(cell, "1. Acesse " + base + "/cliente", 8)
+            linha(cell, "2. Crie sua conta ou entre com sua senha.", 9)
+            linha(cell, "3. Adicione uma plaquinha e informe o código.", 9)
+            linha(cell, "4. Pesquise sua empresa e confirme a ativação.", 9)
+            linha(cell, "ID: " + codigo, 8)
+            linha(cell, "Link NFC: " + link, 7)
+            linha(cell, "Mantenha seu código em segurança.", 8, True)
+    saida = io.BytesIO()
+    doc.save(saida)
+    return saida.getvalue()
+
+
 @app.post("/gerar")
 def gerar():
     if not administrador():
@@ -365,9 +430,7 @@ def gerar():
 
     base = os.environ["BASE_URL"].rstrip("/")
     pacote = io.BytesIO()
-    tabela = io.StringIO()
-    escritor = csv.writer(tabela, delimiter=";")
-    escritor.writerow(["Plaquinha", "Link NFC", "Codigo de ativacao"])
+    registros = []
 
     with banco() as conn:
         with zipfile.ZipFile(pacote, "w") as arquivo:
@@ -399,11 +462,11 @@ def gerar():
                     f"{codigo}.png", imagem.getvalue()
                 )
 
-                escritor.writerow([codigo, link, ativacao])
+                registros.append((codigo, link, ativacao))
 
             arquivo.writestr(
-                "plaquinhas.csv",
-                tabela.getvalue().encode("utf-8-sig")
+                "cartoes-de-ativacao.docx",
+                documento_ativacao(registros, base)
             )
 
     pacote.seek(0)
