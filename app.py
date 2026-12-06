@@ -401,7 +401,7 @@ def documento_ativacao(registros, base):
             linha(cell, "ATIVE SUA PLAQUINHA", 10, True)
             linha(cell, "Código de ativação", 9)
             linha(cell, ativacao, 20, True, True)
-            linha(cell, "1. Acesse " + base + "/cliente", 8)
+            linha(cell, "1. Acesse https://3dflashexpress.com.br/cliente", 8)
             linha(cell, "2. Crie sua conta ou entre com sua senha.", 9)
             linha(cell, "3. Adicione uma plaquinha e informe o código.", 9)
             linha(cell, "4. Pesquise sua empresa e confirme a ativação.", 9)
