@@ -179,6 +179,7 @@ def inicio():
     <h2>Bem-vindo ao Connect</h2>
     <p>Plataforma de plaquinhas inteligentes.</p>
     <p><a href="/cliente">Gerenciar minha plaquinha</a></p>
+    <p><a href="/gestao">Gestão de impressão 3D</a></p>
     <a href="/admin">Painel administrativo</a>
     {% endblock %}
     """)
@@ -701,6 +702,90 @@ def sair_cliente():
     verificar_csrf()
     session.clear()
     return redirect("/cliente", code=303)
+
+
+@app.route("/gestao")
+def gestao():
+    if not administrador():
+        return login()
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Gestão de impressão 3D</h2>
+    <p>Área exclusiva do administrador nesta primeira versão.</p>
+    <p><a href="/gestao/calculadora">Calculadora de custos e preços</a></p>
+    <p>Próximos módulos: projetos, clientes, estoque, produção, vendas e financeiro.</p>
+    <p><a href="/admin">Connect — administrar plaquinhas</a> | <a href="/">Início</a></p>
+    {% endblock %}
+    """)
+
+@app.route("/gestao/calculadora")
+def calculadora_gestao():
+    if not administrador():
+        return login()
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Calculadora de impressão 3D</h2>
+    <p>Simulação de um lote. Informe os seus custos reais.</p>
+    <form id="calc">
+    {% for id, nome, valor, passo in campos %}
+    <label for="{{ id }}">{{ nome }}</label>
+    <input id="{{ id }}" type="number" min="{{ 1 if id == 'qtd' else 0 }}" step="{{ passo }}" value="{{ valor }}" required>
+    {% endfor %}
+    <button type="submit">Calcular preço</button>
+    </form>
+    <article id="resultado" aria-live="polite"></article>
+    <p><a href="/gestao">Voltar à gestão</a></p>
+    <script>
+    const form=document.getElementById('calc');
+    const out=document.getElementById('resultado');
+    const n=id=>document.getElementById(id).valueAsNumber;
+    const brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+    form.addEventListener('submit', e=>{
+      e.preventDefault();
+      if(!form.reportValidity()) return;
+      const q=n('qtd'), h=n('horas')+n('minutos')/60;
+      const material=(n('gramas')+n('purga'))/1000*n('kg');
+      const energia=h*n('watts')/1000*n('kwh');
+      const maquina=h*n('depreciacao');
+      const mao=n('trabalho')*n('valorhora');
+      const custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100);
+      const taxa=n('taxa')/100, margem=n('margem')/100;
+      if(taxa+margem>=1 || q<1 || !Number.isInteger(q)){
+        out.textContent='Quantidade inválida ou soma de taxas e margem igual ou superior a 100%.';
+        return;
+      }
+      const preco=(custo/q+n('fixa'))/(1-taxa-margem);
+      const lucro=preco*q*(1-taxa)-custo-q*n('fixa');
+      if(![custo,preco,lucro].every(Number.isFinite)){out.textContent='Valores inválidos.';return;}
+      out.textContent='';
+      for(const [label,val] of [['Material do lote',material],['Energia do lote',energia],['Máquina do lote',maquina],['Custo total do lote',custo],['Custo por unidade',custo/q],['Preço sugerido por unidade',preco],['Venda total',preco*q],['Lucro estimado do lote',lucro]]){
+        const p=document.createElement('p');p.textContent=label+': '+brl(val);out.appendChild(p);
+      }
+    });
+    </script>
+    <p>Simulação local: não salva projetos nem movimenta estoque.</p>
+    {% endblock %}
+    """, campos=[
+        ("qtd","Peças no lote",1,1),
+        ("kg","Filamento (R$/kg)",0,0.01),
+        ("gramas","Material do lote (g)",0,0.01),
+        ("purga","Desperdício e purga do lote (g)",0,0.01),
+        ("horas","Tempo de impressão (horas)",0,1),
+        ("minutos","Tempo adicional (minutos)",0,1),
+        ("watts","Potência média (W)",0,0.01),
+        ("kwh","Energia (R$/kWh)",0,0.01),
+        ("depreciacao","Depreciação da máquina (R$/hora)",0,0.01),
+        ("trabalho","Horas de trabalho manual no lote",0,0.01),
+        ("valorhora","Mão de obra (R$/hora)",0,0.01),
+        ("extras","Outros custos do lote (R$)",0,0.01),
+        ("embalagem","Embalagem por peça (R$)",0,0.01),
+        ("risco","Reserva para perdas (%)",0,0.01),
+        ("taxa","Taxas e impostos sobre a venda (%)",0,0.01),
+        ("fixa","Taxa fixa por peça (R$)",0,0.01),
+        ("margem","Margem de lucro sobre a venda (%)",20,0.01)
+    ])
 
 if __name__ == "__main__":
     app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 10000)))
