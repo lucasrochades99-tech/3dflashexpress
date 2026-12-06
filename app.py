@@ -10,6 +10,7 @@ import hmac
 import psycopg
 import qrcode
 import json
+import urllib.error
 import urllib.request
 from urllib.parse import quote
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -17,7 +18,7 @@ from werkzeug.security import generate_password_hash, check_password_hash
 from urllib.parse import urlsplit, parse_qs
 from flask import (
     Flask, request, redirect, abort, session,
-    send_file, render_template_string
+    send_file, render_template_string, jsonify
 )
 
 app = Flask(__name__)
@@ -574,6 +575,49 @@ def cadastrar_cliente():
     <a href="/cliente">Já tenho conta</a>
     """, erro)
 
+@app.post("/cliente/pesquisar-empresa")
+def pesquisar_empresa():
+    verificar_csrf()
+    chave = os.environ.get("GOOGLE_PLACES_API_KEY", "").strip()
+    if not chave:
+        return jsonify(erro="Pesquisa indisponível. Use o link manual."), 503
+    consulta = request.form.get("consulta", "").strip()
+    if not 3 <= len(consulta) <= 150:
+        return jsonify(erro="Informe o nome da empresa e, se possível, a cidade."), 400
+    with banco() as conn:
+        conta = conta_atual(conn)
+        if not conta:
+            return jsonify(erro="Entre novamente na sua conta."), 401
+        if not conta[3]:
+            return jsonify(erro="Confirme seu e-mail antes de usar a pesquisa."), 403
+        if not limitar_cliente(conn, "places:" + conta[0]):
+            return jsonify(erro="Limite de consultas. Tente em 15 minutos ou use o link manual."), 429
+        if not limitar_cliente(conn, "places:global"):
+            return jsonify(erro="Pesquisa temporariamente limitada. Use o link manual."), 429
+    try:
+        dados = json.dumps({"textQuery": consulta, "languageCode": "pt-BR",
+                            "regionCode": "BR", "pageSize": 5}).encode()
+        req = urllib.request.Request("https://places.googleapis.com/v1/places:searchText",
+            data=dados, method="POST", headers={
+                "Content-Type": "application/json", "X-Goog-Api-Key": chave,
+                "X-Goog-FieldMask": "places.id,places.displayName,places.formattedAddress"})
+        with urllib.request.urlopen(req, timeout=8) as resp:
+            resposta = json.load(resp)
+        resultados = []
+        for lugar in resposta.get("places", []):
+            pid = lugar.get("id", "")
+            nome = lugar.get("displayName", {}).get("text", "")
+            if re.fullmatch(r"[A-Za-z0-9_-]{1,255}", pid) and nome:
+                resultados.append({"nome": nome[:150], "endereco": lugar.get("formattedAddress", ""),
+                    "link": "https://search.google.com/local/writereview?placeid=" + quote(pid, safe="")})
+        return jsonify(resultados=resultados)
+    except urllib.error.HTTPError as exc:
+        app.logger.warning("Google Places HTTP %s", exc.code)
+    except Exception:
+        app.logger.warning("Falha na consulta Google Places")
+    return jsonify(erro="Pesquisa indisponível no momento. Você pode inserir o link manualmente."), 503
+
+
 @app.route("/cliente/vincular", methods=["GET", "POST"])
 def vincular_cliente():
     erro = ""
@@ -615,6 +659,16 @@ def vincular_cliente():
     <form method="post"><input type="hidden" name="csrf" value="{{ token }}">
     <input name="ativacao" maxlength="8" placeholder="Código de ativação (8 caracteres)" value="{{ ativacao }}" required>
     <p>Para plaquinhas novas, informe os dados abaixo. Se já estiver ativada, os dados existentes serão mantidos.</p>
+    {% if pesquisa_disponivel %}
+    <section class="busca-google" style="margin:16px 0">
+    <label>Pesquisar empresa pelo Google Maps</label>
+    <input class="consulta-google" maxlength="150" placeholder="Nome da empresa + cidade" autocomplete="off">
+    <button type="button" class="buscar-google">Pesquisar empresa</button>
+    <div class="resultados-google" aria-live="polite"></div>
+    <p style="font-size:12px;color:#ddd">Google Maps · <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Privacidade</a> · <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noopener">Termos</a></p>
+    </section>
+    <p>Ou preencha manualmente:</p>
+    {% endif %}
     <input name="empresa" maxlength="150" placeholder="Nome da empresa" value="{{ empresa }}">
     <input name="link" type="url" placeholder="Link de avaliação do Google" value="{{ link }}">
     {% if pedir_senha_antiga %}
@@ -622,7 +676,46 @@ def vincular_cliente():
     <input name="senha_antiga" type="password" maxlength="128" autocomplete="current-password" placeholder="Senha antiga da plaquinha" required>
     {% endif %}
     <button>Vincular plaquinha</button></form><a href="/cliente/painel">Voltar</a>
-    """, erro, pedir_senha_antiga=pedir_senha_antiga, ativacao=ativacao, empresa=empresa, link=link)
+    <script>
+    document.querySelectorAll(".busca-google").forEach(function(box) {
+      const form = box.closest("form");
+      const query = box.querySelector(".consulta-google");
+      const button = box.querySelector(".buscar-google");
+      const results = box.querySelector(".resultados-google");
+      query.addEventListener("keydown", function(event) {
+        if (event.key === "Enter") { event.preventDefault(); button.click(); }
+      });
+      button.addEventListener("click", async function() {
+        results.textContent = "Pesquisando...";
+        button.disabled = true;
+        try {
+          const data = new URLSearchParams();
+          data.set("csrf", form.elements.csrf.value);
+          data.set("consulta", query.value);
+          const response = await fetch("/cliente/pesquisar-empresa", {method:"POST", body:data});
+          const payload = await response.json();
+          results.textContent = "";
+          if (!response.ok) { results.textContent = payload.erro || "Pesquisa indisponível."; return; }
+          if (!payload.resultados.length) { results.textContent = "Nenhum resultado. Tente incluir a cidade ou use o link manual."; return; }
+          payload.resultados.forEach(function(place) {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.style.textAlign = "left";
+            item.textContent = place.nome + " — " + place.endereco;
+            item.addEventListener("click", function() {
+              form.elements.empresa.value = place.nome;
+              form.elements.link.value = place.link;
+              results.textContent = "Empresa selecionada: " + place.nome + " — " + place.endereco;
+            });
+            results.appendChild(item);
+          });
+        } catch (e) {
+          results.textContent = "Não foi possível pesquisar. Use o link manual.";
+        } finally { button.disabled = false; }
+      });
+    });
+    </script>
+    """, erro, pedir_senha_antiga=pedir_senha_antiga, ativacao=ativacao, empresa=empresa, link=link, pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
 
 @app.route("/cliente/painel", methods=["GET", "POST"])
 def painel_cliente():
@@ -669,6 +762,16 @@ def painel_cliente():
     {% for codigo,empresa,link in placas %}
     <article><form method="post">
     <input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="codigo" value="{{ codigo }}">
+    {% if pesquisa_disponivel %}
+    <section class="busca-google" style="margin:16px 0">
+    <label>Pesquisar empresa pelo Google Maps</label>
+    <input class="consulta-google" maxlength="150" placeholder="Nome da empresa + cidade" autocomplete="off">
+    <button type="button" class="buscar-google">Pesquisar empresa</button>
+    <div class="resultados-google" aria-live="polite"></div>
+    <p style="font-size:12px;color:#ddd">Google Maps · <a href="https://policies.google.com/privacy" target="_blank" rel="noopener">Privacidade</a> · <a href="https://maps.google.com/help/terms_maps/" target="_blank" rel="noopener">Termos</a></p>
+    </section>
+    <p>Ou preencha manualmente:</p>
+    {% endif %}
     <label>Empresa</label><input name="empresa" value="{{ empresa }}" maxlength="150" required>
     <label>Link de avaliação</label><input name="link" type="url" value="{{ link }}" required>
     <button name="acao" value="editar">Salvar plaquinha</button></form></article>
@@ -680,7 +783,46 @@ def painel_cliente():
     <input type="password" name="nova_senha" placeholder="Nova senha" minlength="10" maxlength="128" autocomplete="new-password" required>
     <button name="acao" value="senha">Alterar senha</button></form></details>
     <form method="post" action="/cliente/sair"><input type="hidden" name="csrf" value="{{ token }}"><button>Sair</button></form>
-    """, erro, email=email, placas=placas, verificado=conta[3], salvo=request.args.get("salvo")=="1")
+    <script>
+    document.querySelectorAll(".busca-google").forEach(function(box) {
+      const form = box.closest("form");
+      const query = box.querySelector(".consulta-google");
+      const button = box.querySelector(".buscar-google");
+      const results = box.querySelector(".resultados-google");
+      query.addEventListener("keydown", function(event) {
+        if (event.key === "Enter") { event.preventDefault(); button.click(); }
+      });
+      button.addEventListener("click", async function() {
+        results.textContent = "Pesquisando...";
+        button.disabled = true;
+        try {
+          const data = new URLSearchParams();
+          data.set("csrf", form.elements.csrf.value);
+          data.set("consulta", query.value);
+          const response = await fetch("/cliente/pesquisar-empresa", {method:"POST", body:data});
+          const payload = await response.json();
+          results.textContent = "";
+          if (!response.ok) { results.textContent = payload.erro || "Pesquisa indisponível."; return; }
+          if (!payload.resultados.length) { results.textContent = "Nenhum resultado. Tente incluir a cidade ou use o link manual."; return; }
+          payload.resultados.forEach(function(place) {
+            const item = document.createElement("button");
+            item.type = "button";
+            item.style.textAlign = "left";
+            item.textContent = place.nome + " — " + place.endereco;
+            item.addEventListener("click", function() {
+              form.elements.empresa.value = place.nome;
+              form.elements.link.value = place.link;
+              results.textContent = "Empresa selecionada: " + place.nome + " — " + place.endereco;
+            });
+            results.appendChild(item);
+          });
+        } catch (e) {
+          results.textContent = "Não foi possível pesquisar. Use o link manual.";
+        } finally { button.disabled = false; }
+      });
+    });
+    </script>
+    """, erro, email=email, placas=placas, verificado=conta[3], salvo=request.args.get("salvo")=="1", pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
 
 @app.route("/cliente/esqueci", methods=["GET","POST"])
 def esqueci_cliente():
