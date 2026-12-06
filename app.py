@@ -543,6 +543,8 @@ def cadastrar_cliente():
 @app.route("/cliente/vincular", methods=["GET", "POST"])
 def vincular_cliente():
     erro = ""
+    pedir_senha_antiga = False
+    ativacao = empresa = link = ""
     destino = request.args.get("placa", "")
     if not re.fullmatch(r"[0-9a-f]{16}", destino):
         destino = ""
@@ -565,6 +567,7 @@ def vincular_cliente():
                     senha_legado = request.form.get("senha_antiga", "")
                     legado_ok = not senha_antiga or (len(senha_legado)<=128 and check_password_hash(senha_antiga, senha_legado))
                     if not legado_ok:
+                        pedir_senha_antiga = True
                         erro = "Informe também a senha antiga desta plaquinha."
                     elif link_antigo or (empresa and len(empresa)<=150 and link_valido(link)):
                         conn.execute("UPDATE placas SET conta_email=%s, email=%s, empresa=%s, link=%s, senha_cliente=NULL, versao_cliente=NULL WHERE codigo=%s", (conta[0], conta[0], empresa_antiga if link_antigo else empresa, link_antigo or link, codigo))
@@ -576,13 +579,16 @@ def vincular_cliente():
                 erro = "Código inválido, já utilizado ou não disponível."
     return pagina_cliente("Adicionar plaquinha", """
     <form method="post"><input type="hidden" name="csrf" value="{{ token }}">
-    <input name="ativacao" maxlength="8" placeholder="Código de ativação (8 caracteres)" required>
+    <input name="ativacao" maxlength="8" placeholder="Código de ativação (8 caracteres)" value="{{ ativacao }}" required>
     <p>Para plaquinhas novas, informe os dados abaixo. Se já estiver ativada, os dados existentes serão mantidos.</p>
-    <input name="empresa" maxlength="150" placeholder="Nome da empresa">
-    <input name="link" type="url" placeholder="Link de avaliação do Google">
-    <input name="senha_antiga" type="password" maxlength="128" placeholder="Senha antiga (se já cadastrada)">
+    <input name="empresa" maxlength="150" placeholder="Nome da empresa" value="{{ empresa }}">
+    <input name="link" type="url" placeholder="Link de avaliação do Google" value="{{ link }}">
+    {% if pedir_senha_antiga %}
+    <label>Esta plaquinha possui uma senha cadastrada na versão anterior.</label>
+    <input name="senha_antiga" type="password" maxlength="128" autocomplete="current-password" placeholder="Senha antiga da plaquinha" required>
+    {% endif %}
     <button>Vincular plaquinha</button></form><a href="/cliente/painel">Voltar</a>
-    """, erro)
+    """, erro, pedir_senha_antiga=pedir_senha_antiga, ativacao=ativacao, empresa=empresa, link=link)
 
 @app.route("/cliente/painel", methods=["GET", "POST"])
 def painel_cliente():
