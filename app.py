@@ -704,87 +704,68 @@ def sair_cliente():
     return redirect("/cliente", code=303)
 
 
+
+GESTAO_HTML = """
+<!doctype html><html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Gestão | 3D Flash Express</title>
+<style>
+*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:#f1f5f9;color:#172337}a{color:inherit;text-decoration:none}aside{position:fixed;inset:0 auto 0 0;width:242px;background:#101c30;color:#dbe5f2;padding:24px 14px;overflow:auto}.brand{font-size:19px;font-weight:850;color:#fff;padding:0 10px 22px}.brand b{color:#38bdf8}nav small{display:block;color:#94a3b8;padding:16px 12px 6px;font-size:11px;letter-spacing:1px}nav a,nav span{display:block;padding:11px 12px;border-radius:7px;margin:2px 0}nav a:hover,nav a.active{background:#075985;color:white}nav span{color:#94a3b8}nav span small{display:inline;padding:0;letter-spacing:0;font-size:10px;float:right}main{margin-left:242px;min-height:100vh}header{background:white;border-bottom:1px solid #dbe3ee;padding:18px 28px;display:flex;justify-content:space-between;align-items:center}header small{color:#64748b}.page{padding:26px;max-width:1600px;margin:auto}h1{font-size:26px;margin:0 0 8px}h2{font-size:19px;margin:0 0 20px}p{line-height:1.5}.muted{color:#64748b}.layout{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:20px;align-items:start}.panel{background:white;border:1px solid #dbe3ee;border-radius:12px;padding:22px}.steps{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:22px}.steps button{flex:1;min-width:80px;background:#eaf0f7;color:#334155;font-size:12px;padding:10px 5px}.steps button.active{background:#0369a1;color:white}button,.action{border:0;background:#0369a1;color:white;font:600 14px system-ui;padding:12px 18px;border-radius:7px;cursor:pointer;display:inline-block}button.secondary{background:#e2e8f0;color:#334155}button:disabled{opacity:.4;cursor:default}.fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:17px}label{display:block;font-weight:600;font-size:13px}input,textarea{display:block;width:100%;margin-top:7px;padding:12px;border:1px solid #cbd5e1;border-radius:7px;font:inherit;background:white;color:#172337}textarea{resize:vertical}.wide{grid-column:1/-1}.actions{display:flex;justify-content:space-between;margin-top:25px}.summary{position:sticky;top:20px}.summary p{display:flex;justify-content:space-between;gap:10px;border-bottom:1px solid #e2e8f0;padding:9px 0;margin:0;font-size:13px}.price{background:#e0f2fe;padding:16px;border-radius:8px;margin:12px 0;color:#075985}.price strong{display:block;font-size:29px;margin-top:4px}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px}.cards .panel{min-height:145px}.error{color:#b91c1c;font-size:13px}.mobile{display:none}
+@media(max-width:1050px){.layout{grid-template-columns:minmax(0,1fr)}.summary{position:static}}@media(max-width:720px){aside{display:none;position:static;width:auto}aside.open{display:block}main{margin:0}.mobile{display:inline-block}.page{padding:15px}header{padding:12px}.fields{grid-template-columns:1fr}.panel{padding:16px}}
+</style></head><body>
+<aside id="sidebar"><div class="brand"><b>3D</b> FLASH EXPRESS</div><nav><small>GESTÃO</small><a href="/gestao" class="{{ 'active' if not calc else '' }}">Visão geral</a><a href="/gestao/calculadora" class="{{ 'active' if calc else '' }}">Calculadora inteligente</a><small>COMERCIAL</small>{% for item in ['Projetos','Clientes','Vitrine','Orçamentos','Vendas','Canais de venda','Marketplaces'] %}<span>{{item}} <small>Em breve</small></span>{% endfor %}<small>OPERAÇÃO</small>{% for item in ['Produção','Estoque','Máquinas','Consignados','Financeiro'] %}<span>{{item}} <small>Em breve</small></span>{% endfor %}<small>CONNECT</small><a href="/admin">Gerenciar plaquinhas</a><a href="/">Página inicial</a></nav></aside>
+<main><header><div><button class="mobile" type="button" onclick="document.getElementById('sidebar').classList.toggle('open')">Menu</button> <b>Gestão de impressão 3D</b></div><small>Administrador</small></header><div class="page">
+{% if not calc %}<h1>Visão geral</h1><p class="muted">Bem-vindo à área de gestão da 3D Flash Express.</p><div class="cards"><div class="panel"><h2>Calculadora inteligente</h2><p>Simule custos, preço de venda e lucro.</p><a class="action" href="/gestao/calculadora">Novo cálculo</a></div><div class="panel"><h2>Connect</h2><p>Administre suas plaquinhas NFC e QR Code.</p><a class="action" href="/admin">Abrir Connect</a></div><div class="panel"><h2>Projetos e operação</h2><p class="muted">Cadastro, estoque, produção e vendas em desenvolvimento.</p></div></div>
+{% else %}<h1>Calculadora inteligente</h1><p class="muted">Novo projeto · simulação de um lote</p><div class="layout"><section class="panel"><div class="steps" id="steps">{% for s in ['Projeto','Material','Impressão','Custos','Taxas'] %}<button type="button" data-step="{{loop.index0}}">{{loop.index}}. {{s}}</button>{% endfor %}</div>
+<form id="calc" novalidate>
+<section data-page="0"><h2>Informações do projeto</h2><div class="fields"><label>Nome do projeto<input id="projeto" placeholder="Ex.: Chaveiro personalizado" maxlength="150"></label><label>Cliente<input id="cliente" placeholder="Nome do cliente" maxlength="150"></label><label class="wide">Descrição<textarea id="descricao" rows="4" maxlength="1000" placeholder="Detalhes do produto"></textarea></label></div></section>
+{% for grupo,titulo,campos in grupos %}<section data-page="{{grupo}}" hidden><h2>{{titulo}}</h2><div class="fields">{% for id,nome,valor,passo in campos %}<label>{{nome}}<input id="{{id}}" type="number" min="{{1 if id=='qtd' else 0}}" step="{{passo}}" value="{{valor}}" required></label>{% endfor %}</div></section>{% endfor %}
+<div class="actions"><button class="secondary" type="button" id="back">Anterior</button><button type="button" id="next">Continuar</button></div></form><p class="muted">Simulação local. Projetos e estoque ainda não são salvos.</p></section>
+<section class="panel summary" aria-live="polite"><h2>Resumo do cálculo</h2><div class="price">Preço sugerido por peça<strong id="preco">—</strong></div><div id="resultado"></div><div id="erro" class="error"></div></section></div>
+<script>
+const form=document.getElementById('calc'),out=document.getElementById('resultado'),err=document.getElementById('erro'),price=document.getElementById('preco');
+const n=id=>document.getElementById(id).valueAsNumber,brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});let step=0;
+function show(s){step=Math.max(0,Math.min(4,s));document.querySelectorAll('[data-page]').forEach(el=>el.hidden=Number(el.dataset.page)!==step);document.querySelectorAll('[data-step]').forEach(el=>el.classList.toggle('active',Number(el.dataset.step)===step));document.getElementById('back').disabled=step===0;document.getElementById('next').textContent=step===4?'Revisar cálculo':'Continuar'}
+document.querySelectorAll('[data-step]').forEach(el=>el.addEventListener('click',()=>show(Number(el.dataset.step))));document.getElementById('back').onclick=()=>show(step-1);document.getElementById('next').onclick=()=>{if(step<4)show(step+1);else calculate()};
+function calculate(){out.textContent='';err.textContent='';price.textContent='—';const inputs=[...form.querySelectorAll('input[type=number]')];if(inputs.some(el=>!el.validity.valid||!Number.isFinite(el.valueAsNumber))){err.textContent='Preencha todos os valores numéricos corretamente.';return}
+const q=n('qtd'),h=n('horas')+n('minutos')/60,material=(n('gramas')+n('purga'))/1000*n('kg'),energia=h*n('watts')/1000*n('kwh'),maquina=h*n('depreciacao'),mao=n('trabalho')*n('valorhora'),custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100),taxa=n('taxa')/100,margem=n('margem')/100;
+if(taxa+margem>=1||q<1||!Number.isInteger(q)){err.textContent='Quantidade inválida ou taxas e margem somam 100% ou mais.';return}
+const p=Math.ceil((custo/q+n('fixa'))/(1-taxa-margem)*100)/100,lucro=p*q*(1-taxa)-custo-q*n('fixa');if(![p,custo,lucro].every(Number.isFinite)){err.textContent='Valores inválidos.';return}price.textContent=brl(p);
+for(const [label,val] of [['Filamento',material],['Energia',energia],['Desgaste da máquina',maquina],['Mão de obra',mao],['Custo do lote',custo],['Custo por peça',custo/q],['Venda do lote',p*q],['Lucro do lote',lucro]]){const row=document.createElement('p'),a=document.createElement('span'),b=document.createElement('b');a.textContent=label;b.textContent=brl(val);row.append(a,b);out.append(row)}}
+form.addEventListener('input',calculate);form.addEventListener('submit',e=>{e.preventDefault();calculate()});show(0);calculate();
+</script>{% endif %}</div></main></body></html>
+"""
+
 @app.route("/gestao")
 def gestao():
     if not administrador():
         return login()
-    return render_template_string("""
-    {% extends "base" %}
-    {% block conteudo %}
-    <h2>Gestão de impressão 3D</h2>
-    <p>Área exclusiva do administrador nesta primeira versão.</p>
-    <p><a href="/gestao/calculadora">Calculadora de custos e preços</a></p>
-    <p>Próximos módulos: projetos, clientes, estoque, produção, vendas e financeiro.</p>
-    <p><a href="/admin">Connect — administrar plaquinhas</a> | <a href="/">Início</a></p>
-    {% endblock %}
-    """)
+    return render_template_string(GESTAO_HTML, calc=False)
 
 @app.route("/gestao/calculadora")
 def calculadora_gestao():
     if not administrador():
         return login()
-    return render_template_string("""
-    {% extends "base" %}
-    {% block conteudo %}
-    <h2>Calculadora de impressão 3D</h2>
-    <p>Simulação de um lote. Informe os seus custos reais.</p>
-    <form id="calc">
-    {% for id, nome, valor, passo in campos %}
-    <label for="{{ id }}">{{ nome }}</label>
-    <input id="{{ id }}" type="number" min="{{ 1 if id == 'qtd' else 0 }}" step="{{ passo }}" value="{{ valor }}" required>
-    {% endfor %}
-    <button type="submit">Calcular preço</button>
-    </form>
-    <article id="resultado" aria-live="polite"></article>
-    <p><a href="/gestao">Voltar à gestão</a></p>
-    <script>
-    const form=document.getElementById('calc');
-    const out=document.getElementById('resultado');
-    const n=id=>document.getElementById(id).valueAsNumber;
-    const brl=v=>v.toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
-    form.addEventListener('submit', e=>{
-      e.preventDefault();
-      if(!form.reportValidity()) return;
-      const q=n('qtd'), h=n('horas')+n('minutos')/60;
-      const material=(n('gramas')+n('purga'))/1000*n('kg');
-      const energia=h*n('watts')/1000*n('kwh');
-      const maquina=h*n('depreciacao');
-      const mao=n('trabalho')*n('valorhora');
-      const custo=(material+energia+maquina+mao+n('extras')+q*n('embalagem'))*(1+n('risco')/100);
-      const taxa=n('taxa')/100, margem=n('margem')/100;
-      if(taxa+margem>=1 || q<1 || !Number.isInteger(q)){
-        out.textContent='Quantidade inválida ou soma de taxas e margem igual ou superior a 100%.';
-        return;
-      }
-      const preco=(custo/q+n('fixa'))/(1-taxa-margem);
-      const lucro=preco*q*(1-taxa)-custo-q*n('fixa');
-      if(![custo,preco,lucro].every(Number.isFinite)){out.textContent='Valores inválidos.';return;}
-      out.textContent='';
-      for(const [label,val] of [['Material do lote',material],['Energia do lote',energia],['Máquina do lote',maquina],['Custo total do lote',custo],['Custo por unidade',custo/q],['Preço sugerido por unidade',preco],['Venda total',preco*q],['Lucro estimado do lote',lucro]]){
-        const p=document.createElement('p');p.textContent=label+': '+brl(val);out.appendChild(p);
-      }
-    });
-    </script>
-    <p>Simulação local: não salva projetos nem movimenta estoque.</p>
-    {% endblock %}
-    """, campos=[
-        ("qtd","Peças no lote",1,1),
-        ("kg","Filamento (R$/kg)",0,0.01),
-        ("gramas","Material do lote (g)",0,0.01),
-        ("purga","Desperdício e purga do lote (g)",0,0.01),
-        ("horas","Tempo de impressão (horas)",0,1),
-        ("minutos","Tempo adicional (minutos)",0,1),
-        ("watts","Potência média (W)",0,0.01),
-        ("kwh","Energia (R$/kWh)",0,0.01),
-        ("depreciacao","Depreciação da máquina (R$/hora)",0,0.01),
-        ("trabalho","Horas de trabalho manual no lote",0,0.01),
-        ("valorhora","Mão de obra (R$/hora)",0,0.01),
-        ("extras","Outros custos do lote (R$)",0,0.01),
-        ("embalagem","Embalagem por peça (R$)",0,0.01),
-        ("risco","Reserva para perdas (%)",0,0.01),
-        ("taxa","Taxas e impostos sobre a venda (%)",0,0.01),
-        ("fixa","Taxa fixa por peça (R$)",0,0.01),
-        ("margem","Margem de lucro sobre a venda (%)",20,0.01)
+    return render_template_string(GESTAO_HTML, calc=True, grupos=[
+        (1,"Material e quantidade",[
+            ("qtd","Peças no lote",1,1),
+            ("kg","Filamento (R$/kg)",0,0.01),
+            ("gramas","Material do lote (g)",0,0.01),
+            ("purga","Desperdício e purga (g)",0,0.01)]),
+        (2,"Configuração da impressão",[
+            ("horas","Horas de impressão",0,1),
+            ("minutos","Minutos adicionais",0,1),
+            ("watts","Potência média (W)",0,0.01),
+            ("kwh","Energia (R$/kWh)",0,0.01),
+            ("depreciacao","Depreciação da máquina (R$/hora)",0,0.01)]),
+        (3,"Custos adicionais",[
+            ("trabalho","Horas de trabalho manual no lote",0,0.01),
+            ("valorhora","Mão de obra (R$/hora)",0,0.01),
+            ("extras","Outros custos do lote (R$)",0,0.01),
+            ("embalagem","Embalagem por peça (R$)",0,0.01),
+            ("risco","Reserva para perdas (%)",0,0.01)]),
+        (4,"Taxas e margem",[
+            ("taxa","Taxas e impostos sobre a venda (%)",0,0.01),
+            ("fixa","Taxa fixa por peça (R$)",0,0.01),
+            ("margem","Margem de lucro sobre a venda (%)",20,0.01)])
     ])
 
 if __name__ == "__main__":
