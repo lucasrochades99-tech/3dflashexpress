@@ -721,6 +721,7 @@ def vincular_cliente():
 @app.route("/cliente/painel", methods=["GET", "POST"])
 def painel_cliente():
     erro = ""
+    editar_codigo = None
     with banco() as conn:
         conta = conta_atual(conn, bloquear=request.method=="POST")
         if not conta:
@@ -746,6 +747,7 @@ def painel_cliente():
                 erro = "Confira sua caixa de entrada." if emitir_token(conn,email,"verify") else "Envio de e-mail indisponível no momento."
             elif acao == "editar":
                 codigo = request.form.get("codigo","")
+                editar_codigo = codigo
                 empresa, link = request.form.get("empresa","").strip(), request.form.get("link","").strip()
                 if empresa and len(empresa)<=150 and link_valido(link):
                     atual = conn.execute("SELECT empresa, link FROM placas WHERE codigo=%s AND conta_email=%s AND link IS NOT NULL FOR UPDATE", (codigo,email)).fetchone()
@@ -768,8 +770,11 @@ def painel_cliente():
     <p><a href="/cliente/vincular">Adicionar nova plaquinha</a></p>
     {% for codigo,empresa,link in placas %}
     <article>
+    <h3 style="margin:4px 0 8px;overflow-wrap:anywhere">{{ empresa }}</h3>
     <p style="color:#86efac;font-weight:bold" role="status">&#10003; {% if avisos.get(codigo) == "placa_vinculada" %}Plaquinha vinculada com sucesso!{% elif avisos.get(codigo) == "placa_salva" %}Concluído! Plaquinha salva com sucesso!{% elif avisos.get(codigo) == "placa_igual" %}Esta plaquinha já está salva. Nenhuma alteração necessária.{% else %}Plaquinha salva e ativa{% endif %}</p>
-    <form method="post">
+    <details{% if editar_codigo == codigo and erro %} open{% endif %} style="margin:12px 0">
+    <summary style="cursor:pointer;color:#7dd3fc;font-weight:bold">Editar plaquinha</summary>
+    <form method="post" style="margin-top:12px">
     <input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="codigo" value="{{ codigo }}">
     {% if pesquisa_disponivel %}
     <section class="busca-google" style="margin:16px 0">
@@ -783,7 +788,7 @@ def painel_cliente():
     {% endif %}
     <label>Empresa</label><input name="empresa" value="{{ empresa }}" maxlength="150" required>
     <label>Link de avaliação</label><input name="link" type="url" value="{{ link }}" required>
-    <button name="acao" value="editar">Salvar plaquinha</button></form></article>
+    <button name="acao" value="editar">Salvar plaquinha</button></form></details></article>
     {% else %}<p>Nenhuma plaquinha vinculada.</p>{% endfor %}
     <details{% if erro == "Confira a senha atual e a nova senha." %} open{% endif %} style="margin:20px 0">
     <summary style="cursor:pointer;font-weight:bold">Alterar senha da conta</summary>
@@ -831,7 +836,7 @@ def painel_cliente():
       });
     });
     </script>
-    """, erro, email=email, placas=placas, avisos=avisos, verificado=conta[3], salvo=request.args.get("salvo")=="1", pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
+    """, erro, email=email, placas=placas, avisos=avisos, editar_codigo=editar_codigo, verificado=conta[3], salvo=request.args.get("salvo")=="1", pesquisa_disponivel=bool(os.environ.get("GOOGLE_PLACES_API_KEY")))
 
 @app.route("/cliente/esqueci", methods=["GET","POST"])
 def esqueci_cliente():
