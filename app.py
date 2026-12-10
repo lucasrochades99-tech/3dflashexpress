@@ -54,10 +54,41 @@ def banco():
             token_hash TEXT, token_tipo TEXT, token_expira TIMESTAMPTZ
         )""")
         conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS conta_email TEXT REFERENCES contas_cliente(email)")
+    if not conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='placas' AND column_name='ativacao_nonce')").fetchone()[0]:
+        conn.execute("SELECT pg_advisory_xact_lock(384718)")
+        conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS ativacao_nonce TEXT")
     return conn
 
 def hash_codigo(valor):
     return hashlib.sha256(valor.encode()).hexdigest()
+
+ALFABETO_ATIVACAO = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+
+def derivar_codigo_ativacao(nonce):
+    if not nonce or not app.secret_key:
+        return None
+    digest = hmac.new(app.secret_key.encode("utf-8"),
+                      ("connect:ativacao:v1:" + nonce).encode("ascii"),
+                      hashlib.sha256).digest()
+    valor = int.from_bytes(digest[:5], "big")
+    return "".join(ALFABETO_ATIVACAO[(valor >> shift) & 31]
+                   for shift in range(35, -1, -5))
+
+def novo_codigo_ativacao(conn):
+    conn.execute("SELECT pg_advisory_xact_lock(384719)")
+    while True:
+        nonce = secrets.token_hex(32)
+        codigo = derivar_codigo_ativacao(nonce)
+        if not codigo:
+            abort(503)
+        if not conn.execute("SELECT 1 FROM placas WHERE ativacao=%s", (hash_codigo(codigo),)).fetchone():
+            return codigo, nonce
+
+def codigo_ativacao_guardado(nonce, codigo_hash):
+    codigo = derivar_codigo_ativacao(nonce)
+    if codigo and hmac.compare_digest(hash_codigo(codigo), codigo_hash):
+        return codigo
+    return None
 
 def csrf():
     if "csrf" not in session:
@@ -212,11 +243,120 @@ def painel():
     <article>
     {{ codigo }} — {{ empresa or "Disponível para ativação" }}
     <br>
-    <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a> | <a href="/admin/placas/{{ codigo }}/excluir" style="color:#fca5a5">Excluir</a>
+    <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/codigo">Código de ativação</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a> | <a href="/admin/placas/{{ codigo }}/excluir" style="color:#fca5a5">Excluir</a>
     </article>
     {% endfor %}
     {% endblock %}
     """, placas=placas, token=csrf())
+
+@app.route("/admin/placas/<codigo>/codigo", methods=["GET", "POST"])
+def consultar_codigo_placa(codigo):
+    if not administrador():
+        return login()
+    if request.method == "POST":
+        verificar_csrf()
+    mensagem = ""
+    sucesso = False
+    with banco() as conn:
+        placa = conn.execute("""SELECT p.empresa, p.ativacao, p.ativacao_nonce,
+            p.conta_email, p.email, c.verificado
+            FROM placas p LEFT JOIN contas_cliente c ON c.email=p.conta_email
+            WHERE p.codigo=%s""" + (" FOR UPDATE OF p" if request.method == "POST" else ""), (codigo,)).fetchone()
+        if not placa:
+            abort(404)
+        empresa, codigo_hash, nonce, conta_email, email_legado, verificado = placa
+        ativacao = codigo_ativacao_guardado(nonce, codigo_hash)
+        email_cadastrado = conta_email or email_legado
+        if request.method == "POST":
+            acao = request.form.get("acao")
+            if acao == "substituir":
+                if request.form.get("confirmar") != "sim":
+                    abort(400)
+                ativacao, nonce = novo_codigo_ativacao(conn)
+                conn.execute("UPDATE placas SET ativacao=%s, ativacao_nonce=%s WHERE codigo=%s",
+                             (hash_codigo(ativacao), nonce, codigo))
+                mensagem = "Novo código gerado. O anterior foi invalidado. Cadastro, QR Code e NFC preservados."
+                sucesso = True
+            elif acao == "enviar":
+                destino = email_cadastrado or request.form.get("email", "").strip().lower()
+                if not ativacao:
+                    mensagem = "Não há código recuperável. Consulte o Word original ou gere um substituto."
+                elif conta_email and not verificado:
+                    mensagem = "O cliente precisa verificar o e-mail da conta antes do envio."
+                elif not email_valido(destino):
+                    mensagem = "Informe um e-mail válido."
+                else:
+                    assunto = "Código de ativação - 3D Flash Express Connect"
+                    corpo = ("Seu código de ativação: " + ativacao +
+                             "\nNúmero de série: " + codigo +
+                             "\nAcesse https://3dflashexpress.com.br/cliente"
+                             "\nNão compartilhe seu código com terceiros.")
+                    if conta_email:
+                        corpo += "\nSua plaquinha já está vinculada à sua conta. Entre nela para gerenciar a plaquinha."
+                    sucesso = enviar_email(destino, assunto, corpo)
+                    mensagem = "Código enviado por e-mail com sucesso." if sucesso else "Não foi possível enviar o e-mail. Você ainda pode copiar o código."
+            else:
+                abort(400)
+    return render_template_string("""
+    {% extends "base" %}
+    {% block conteudo %}
+    <h2>Código de ativação</h2>
+    <p>Número de série: {{ codigo }}</p>
+    <p>Empresa: {{ empresa or "Disponível para ativação" }}</p>
+    {% if mensagem %}<p role="status" style="color:{{ '#86efac' if sucesso else '#fca5a5' }}">{{ mensagem }}</p>{% endif %}
+    {% if ativacao %}
+    <label for="codigo-ativacao">Código atual</label>
+    <input id="codigo-ativacao" readonly value="{{ ativacao }}" autocomplete="off" onclick="this.select()">
+    <button type="button" id="copiar-codigo">Copiar código</button>
+    <p id="status-copia" role="status"></p>
+    <script>
+    document.getElementById("copiar-codigo").addEventListener("click", async () => {
+        const campo = document.getElementById("codigo-ativacao");
+        const status = document.getElementById("status-copia");
+        try {
+            await navigator.clipboard.writeText(campo.value);
+            status.textContent = "Código copiado!";
+        } catch (_) {
+            campo.select();
+            status.textContent = "Código selecionado. Pressione Ctrl+C ou use a opção Copiar.";
+        }
+    });
+    </script>
+    {% if conta_email and not verificado %}
+    <p>O e-mail da conta precisa ser verificado antes do envio.</p>
+    {% else %}
+    <form method="post" onsubmit="return confirm('Enviar o código de ativação ao destinatário informado?')">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    {% if email_cadastrado %}
+    <p>Destinatário cadastrado: {{ email_cadastrado }}</p>
+    {% else %}
+    <label for="destino">E-mail do cliente</label>
+    <input id="destino" name="email" type="email" maxlength="254" required>
+    <p>Confira o endereço antes de enviar.</p>
+    {% endif %}
+    <button name="acao" value="enviar">Reenviar código por e-mail</button>
+    </form>
+    {% endif %}
+    {% else %}
+    <p>O código original não está disponível para consulta. Ele continua válido se estiver no Word original. Nenhum código foi alterado.</p>
+    {% endif %}
+    {% if conta_email %}
+    <p>Esta plaquinha já está vinculada à conta {{ conta_email }}. O código não permite vinculá-la a outra conta enquanto estiver ativa. Para reaproveitá-la, use Resetar somente se tiver autorização do cliente.</p>
+    {% endif %}
+    <details>
+    <summary>Gerar código substituto</summary>
+    <p>Invalida o código anterior, inclusive o impresso. Não altera o QR Code, NFC, empresa, link ou conta vinculada.</p>
+    <form method="post" onsubmit="return confirm('Substituir o código atual? O código anterior deixará de funcionar.')">
+    <input type="hidden" name="csrf" value="{{ token }}">
+    <label><input type="checkbox" name="confirmar" value="sim" required style="width:auto"> Confirmo a substituição do código.</label>
+    <button name="acao" value="substituir" style="background:#b91c1c">Gerar novo código</button>
+    </form>
+    </details>
+    <p><a href="/admin">Voltar ao painel</a></p>
+    {% endblock %}
+    """, codigo=codigo, empresa=empresa, ativacao=ativacao, conta_email=conta_email,
+         email_cadastrado=email_cadastrado, verificado=verificado, mensagem=mensagem,
+         sucesso=sucesso, token=csrf())
 
 @app.route("/admin/placas/<codigo>/editar", methods=["GET", "POST"])
 def editar_placa(codigo):
@@ -280,10 +420,10 @@ def resetar_placa(codigo):
             verificar_csrf()
             if request.form.get("confirmar") != "sim":
                 abort(400)
-            novo_codigo = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+            novo_codigo, nonce = novo_codigo_ativacao(conn)
             conn.execute(
-                "UPDATE placas SET empresa=NULL, link=NULL, email=NULL, senha_cliente=NULL, versao_cliente=NULL, conta_email=NULL, ativacao=%s WHERE codigo=%s",
-                (hash_codigo(novo_codigo), codigo)
+                "UPDATE placas SET empresa=NULL, link=NULL, email=NULL, senha_cliente=NULL, versao_cliente=NULL, conta_email=NULL, ativacao=%s, ativacao_nonce=%s WHERE codigo=%s",
+                (hash_codigo(novo_codigo), nonce, codigo)
             )
             conn.execute("DELETE FROM limite_cliente WHERE codigo=%s", (codigo,))
             if conn.execute("SELECT to_regclass('limite_ativacao')").fetchone()[0] is not None:
@@ -297,7 +437,8 @@ def resetar_placa(codigo):
     <p>Plaquinha liberada para nova ativação. O QR Code e o NFC permanecem iguais.</p>
     <p>Novo código de ativação (guarde agora):</p>
     <input readonly value="{{ novo_codigo }}" onclick="this.select()">
-    <p>O código anterior não funciona mais. Este novo código só é mostrado nesta tela.</p>
+    <p>O código anterior não funciona mais. Você pode consultar o novo código a qualquer momento no painel administrativo.</p>
+    <p><a href="/admin/placas/{{ codigo }}/codigo">Copiar ou enviar código por e-mail</a></p>
     <a href="/admin">Voltar ao painel</a>
     {% else %}
     <p>Empresa atual: {{ empresa or "Disponível para ativação" }}</p>
@@ -436,12 +577,12 @@ def gerar():
         with zipfile.ZipFile(pacote, "w") as arquivo:
             for _ in range(quantidade):
                 codigo = secrets.token_hex(8)
-                ativacao = "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+                ativacao, nonce = novo_codigo_ativacao(conn)
                 link = f"{base}/p/{codigo}"
 
                 conn.execute(
-                    "INSERT INTO placas (codigo, ativacao) VALUES (%s, %s)",
-                    (codigo, hash_codigo(ativacao))
+                    "INSERT INTO placas (codigo, ativacao, ativacao_nonce) VALUES (%s, %s, %s)",
+                    (codigo, hash_codigo(ativacao), nonce)
                 )
 
                 qr = qrcode.QRCode(
