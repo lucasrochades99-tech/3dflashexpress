@@ -807,8 +807,6 @@ def pesquisar_empresa():
         conta = conta_atual(conn)
         if not conta:
             return jsonify(erro="Entre novamente na sua conta."), 401
-        if not conta[3]:
-            return jsonify(erro="Confirme seu e-mail antes de usar a pesquisa."), 403
         if not limitar_cliente(conn, "places:" + conta[0]):
             return jsonify(erro="Limite de consultas. Tente em 15 minutos ou use o link manual."), 429
         if not limitar_cliente(conn, "places:global"):
@@ -984,7 +982,7 @@ def painel_cliente():
     avisos = {codigo: categoria for categoria, codigo in get_flashed_messages(with_categories=True) if categoria in ("placa_vinculada", "placa_igual", "placa_salva")}
     return pagina_cliente("Minhas plaquinhas", """
     <p>{{ email }}</p>
-    {% if not verificado %}<p>E-mail ainda não verificado.</p><form method="post"><input type="hidden" name="csrf" value="{{ token }}"><button name="acao" value="verificar">Verificar e-mail</button></form>{% endif %}
+    
     {% if salvo %}<p>Alterações salvas!</p>{% endif %}
     <p><a href="/cliente/vincular">Adicionar nova plaquinha</a></p>
     {% for codigo,empresa,link in placas %}
@@ -1009,6 +1007,13 @@ def painel_cliente():
     <label>Link de avaliação</label><input name="link" type="url" value="{{ link }}" required>
     <button name="acao" value="editar">Salvar plaquinha</button></form></details></article>
     {% else %}<p>Nenhuma plaquinha vinculada.</p>{% endfor %}
+    {% if not verificado %}
+    <details style="margin:20px 0"{% if erro == "Confira sua caixa de entrada." or erro == "Envio de e-mail indisponível no momento." %} open{% endif %}>
+    <summary style="cursor:pointer;color:#7dd3fc">Verificar e-mail (opcional)</summary>
+    <p>Você já pode ativar e gerenciar suas plaquinhas. Confirme seu e-mail apenas para habilitar a recuperação de senha e o envio seguro de códigos.</p>
+    <form method="post"><input type="hidden" name="csrf" value="{{ token }}"><button name="acao" value="verificar">Enviar e-mail de confirmação</button></form>
+    </details>
+    {% endif %}
     <details{% if erro == "Confira a senha atual e a nova senha." %} open{% endif %} style="margin:20px 0">
     <summary style="cursor:pointer;font-weight:bold">Alterar senha da conta</summary>
     <form method="post" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ token }}">
