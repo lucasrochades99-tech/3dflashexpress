@@ -57,6 +57,21 @@ def banco():
     if not conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='placas' AND column_name='ativacao_nonce')").fetchone()[0]:
         conn.execute("SELECT pg_advisory_xact_lock(384718)")
         conn.execute("ALTER TABLE placas ADD COLUMN IF NOT EXISTS ativacao_nonce TEXT")
+    if not conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='placas' AND column_name='numero')").fetchone()[0]:
+        conn.execute("SELECT pg_advisory_xact_lock(384720)")
+        if not conn.execute("SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='placas' AND column_name='numero')").fetchone()[0]:
+            conn.execute("ALTER TABLE placas ADD COLUMN numero BIGINT")
+            conn.execute("""WITH numeradas AS (
+                SELECT codigo, row_number() OVER (ORDER BY codigo) AS numero
+                FROM placas
+            ) UPDATE placas AS p SET numero=n.numero
+              FROM numeradas AS n WHERE p.codigo=n.codigo""")
+            conn.execute("CREATE SEQUENCE placas_numero_seq AS BIGINT")
+            conn.execute("ALTER SEQUENCE placas_numero_seq OWNED BY placas.numero")
+            conn.execute("SELECT setval('placas_numero_seq', COALESCE(MAX(numero), 1), COUNT(*) > 0) FROM placas")
+            conn.execute("ALTER TABLE placas ALTER COLUMN numero SET DEFAULT nextval('placas_numero_seq')")
+            conn.execute("ALTER TABLE placas ALTER COLUMN numero SET NOT NULL")
+            conn.execute("ALTER TABLE placas ADD CONSTRAINT placas_numero_unico UNIQUE (numero)")
     return conn
 
 def hash_codigo(valor):
@@ -221,7 +236,7 @@ def painel():
 
     with banco() as conn:
         placas = conn.execute(
-            "SELECT codigo, empresa FROM placas ORDER BY codigo"
+            "SELECT codigo, empresa, numero FROM placas ORDER BY numero"
         ).fetchall()
 
     return render_template_string("""
@@ -239,9 +254,9 @@ def painel():
     </form>
 
     <h2>Minhas plaquinhas</h2>
-    {% for codigo, empresa in placas %}
+    {% for codigo, empresa, numero in placas %}
     <article>
-    {{ codigo }} — {{ empresa or "Disponível para ativação" }}
+    <strong style="color:#38bdf8">{{ "%02d"|format(numero) }}</strong> — {{ codigo }} — {{ empresa or "Disponível para ativação" }}
     <br>
     <a href="/p/{{ codigo }}">Abrir plaquinha</a> | <a href="/admin/placas/{{ codigo }}/codigo">Código de ativação</a> | <a href="/admin/placas/{{ codigo }}/editar">Editar</a> | <a href="/admin/placas/{{ codigo }}/resetar">Resetar</a> | <a href="/admin/placas/{{ codigo }}/excluir" style="color:#fca5a5">Excluir</a>
     </article>
@@ -259,12 +274,12 @@ def consultar_codigo_placa(codigo):
     sucesso = False
     with banco() as conn:
         placa = conn.execute("""SELECT p.empresa, p.ativacao, p.ativacao_nonce,
-            p.conta_email, p.email, c.verificado
+            p.conta_email, p.email, c.verificado, p.numero
             FROM placas p LEFT JOIN contas_cliente c ON c.email=p.conta_email
             WHERE p.codigo=%s""" + (" FOR UPDATE OF p" if request.method == "POST" else ""), (codigo,)).fetchone()
         if not placa:
             abort(404)
-        empresa, codigo_hash, nonce, conta_email, email_legado, verificado = placa
+        empresa, codigo_hash, nonce, conta_email, email_legado, verificado, numero = placa
         ativacao = codigo_ativacao_guardado(nonce, codigo_hash)
         email_cadastrado = conta_email or email_legado
         if request.method == "POST":
@@ -288,7 +303,7 @@ def consultar_codigo_placa(codigo):
                 else:
                     assunto = "Código de ativação - 3D Flash Express Connect"
                     corpo = ("Seu código de ativação: " + ativacao +
-                             "\nNúmero de série: " + codigo +
+                             "\nNúmero de série: " + f"{numero:02d} - {codigo}" +
                              "\nAcesse https://3dflashexpress.com.br/cliente"
                              "\nNão compartilhe seu código com terceiros.")
                     if conta_email:
@@ -301,7 +316,7 @@ def consultar_codigo_placa(codigo):
     {% extends "base" %}
     {% block conteudo %}
     <h2>Código de ativação</h2>
-    <p>Número de série: {{ codigo }}</p>
+    <p>Número de série: {{ "%02d"|format(numero) }} — {{ codigo }}</p>
     <p>Empresa: {{ empresa or "Disponível para ativação" }}</p>
     {% if mensagem %}<p role="status" style="color:{{ '#86efac' if sucesso else '#fca5a5' }}">{{ mensagem }}</p>{% endif %}
     {% if ativacao %}
@@ -354,7 +369,7 @@ def consultar_codigo_placa(codigo):
     </details>
     <p><a href="/admin">Voltar ao painel</a></p>
     {% endblock %}
-    """, codigo=codigo, empresa=empresa, ativacao=ativacao, conta_email=conta_email,
+    """, codigo=codigo, numero=numero, empresa=empresa, ativacao=ativacao, conta_email=conta_email,
          email_cadastrado=email_cadastrado, verificado=verificado, mensagem=mensagem,
          sucesso=sucesso, token=csrf())
 
@@ -535,7 +550,7 @@ def documento_ativacao(registros, base):
             for cell in row.cells:
                 cell.width = Cm(9.5)
                 cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
-        for i, (codigo, link, ativacao) in enumerate(grupo):
+        for i, (numero, codigo, link, ativacao) in enumerate(grupo):
             cell = tabela.cell(i//2, i%2)
             linha(cell, "3D FLASH EXPRESS", 13, True, True, True)
             linha(cell, "CONNECT | NFC + QR CODE", 8)
@@ -546,7 +561,7 @@ def documento_ativacao(registros, base):
             linha(cell, "2. Crie sua conta ou entre com sua senha.", 9)
             linha(cell, "3. Adicione uma plaquinha e informe o código.", 9)
             linha(cell, "4. Pesquise sua empresa e confirme a ativação.", 9)
-            linha(cell, "ID: " + codigo, 8)
+            linha(cell, f"ID: {numero:02d} - {codigo}", 8)
             linha(cell, "Link NFC: " + link, 7)
             linha(cell, "Mantenha seu código em segurança.", 8, True)
     saida = io.BytesIO()
@@ -580,10 +595,10 @@ def gerar():
                 ativacao, nonce = novo_codigo_ativacao(conn)
                 link = f"{base}/p/{codigo}"
 
-                conn.execute(
-                    "INSERT INTO placas (codigo, ativacao, ativacao_nonce) VALUES (%s, %s, %s)",
+                numero = conn.execute(
+                    "INSERT INTO placas (codigo, ativacao, ativacao_nonce) VALUES (%s, %s, %s) RETURNING numero",
                     (codigo, hash_codigo(ativacao), nonce)
-                )
+                ).fetchone()[0]
 
                 qr = qrcode.QRCode(
                     error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -600,10 +615,10 @@ def gerar():
                 ).save(imagem, format="PNG")
 
                 arquivo.writestr(
-                    f"{codigo}.png", imagem.getvalue()
+                    f"{numero:02d}-{codigo}.png", imagem.getvalue()
                 )
 
-                registros.append((codigo, link, ativacao))
+                registros.append((numero, codigo, link, ativacao))
 
             arquivo.writestr(
                 "cartoes-de-ativacao.docx",
