@@ -649,7 +649,7 @@ def email_valido(email):
     return len(email) <= 254 and bool(re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email))
 
 def senha_valida(senha):
-    return 10 <= len(senha) <= 128
+    return 4 <= len(senha) <= 128
 
 def limitar_cliente(conn, codigo):
     return conn.execute("""
@@ -785,11 +785,11 @@ def cadastrar_cliente():
                     return redirect("/cliente/vincular?placa="+destino if destino else "/cliente/painel", code=303)
             erro = "Não foi possível criar a conta. Se já tem cadastro, entre com sua senha."
         else:
-            erro = "Informe e-mail válido e senha de 10 a 128 caracteres."
+            erro = "Informe e-mail válido e senha de 4 a 128 caracteres."
     return pagina_cliente("Criar conta", """
     <form method="post"><input type="hidden" name="csrf" value="{{ token }}">
     <input type="email" name="email" maxlength="254" placeholder="E-mail" required>
-    <input type="password" name="senha" minlength="10" maxlength="128" autocomplete="new-password" placeholder="Crie uma senha" required>
+    <input type="password" name="senha" minlength="4" maxlength="128" autocomplete="new-password" placeholder="Crie uma senha" required>
     <button>Criar conta</button></form>
     <a href="/cliente">Já tenho conta</a>
     """, erro)
@@ -1013,7 +1013,7 @@ def painel_cliente():
     <summary style="cursor:pointer;font-weight:bold">Alterar senha da conta</summary>
     <form method="post" style="margin-top:12px"><input type="hidden" name="csrf" value="{{ token }}">
     <input type="password" name="senha_atual" placeholder="Senha atual" maxlength="128" autocomplete="current-password" required>
-    <input type="password" name="nova_senha" placeholder="Nova senha" minlength="10" maxlength="128" autocomplete="new-password" required>
+    <input type="password" name="nova_senha" placeholder="Nova senha" minlength="4" maxlength="128" autocomplete="new-password" required>
     <button name="acao" value="senha">Alterar senha</button></form></details>
     <form method="post" action="/cliente/sair"><input type="hidden" name="csrf" value="{{ token }}"><button>Sair</button></form>
     <script>
@@ -1093,7 +1093,7 @@ def token_cliente():
             if tipo=="reset":
                 senha=request.form.get("senha","")
                 if not senha_valida(senha):
-                    erro="Use uma senha de 10 a 128 caracteres."
+                    erro="Use uma senha de 4 a 128 caracteres."
                 else:
                     conn.execute("UPDATE contas_cliente SET senha=%s,versao=%s,token_hash=NULL,token_tipo=NULL,token_expira=NULL WHERE email=%s",(generate_password_hash(senha),secrets.token_hex(24),conta[0]))
                     session.clear()
@@ -1103,7 +1103,7 @@ def token_cliente():
                 return redirect("/cliente",code=303)
     return pagina_cliente("Redefinir senha" if tipo=="reset" else "Confirmar e-mail", """
     <form method="post"><input type="hidden" name="csrf" value="{{ token }}">
-    {% if redefinir %}<input type="password" name="senha" minlength="10" maxlength="128" placeholder="Nova senha" required>{% endif %}
+    {% if redefinir %}<input type="password" name="senha" minlength="4" maxlength="128" placeholder="Nova senha" required>{% endif %}
     <button>Confirmar</button></form>
     """, erro, redefinir=tipo=="reset")
 
